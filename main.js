@@ -29,6 +29,7 @@ const state = {
   lastGrowthAt: 0,
   durationLimit: 0, // seconds, 0 = unlimited
   durationExplicit: false,
+  rotation: 0, // 停止时抓到的显示旋转角（顺时针），供转封装写进 MP4
   autoStopTimer: null,
   pauseTimer: null,
   watchdogTimer: null,
@@ -956,6 +957,10 @@ async function stopRecording(reason, silent) {
   state.stopping = true;
   state.active = false;
 
+  // 趁播放器还停在这个文件上抓一次旋转角。后面要等文件落盘、甚至要等换台，
+  // 那时 `video-params/rotate` 未必还属于这段录像。
+  state.rotation = displayRotation();
+
   stopWatchdog();
   stopTicker();
   clearAutoStop();
@@ -1182,6 +1187,41 @@ async function probeFirstKeyframe(probe, src) {
 
 const MAX_TRIM_SECONDS = 12; // don't throw away more than a GOP or two
 
+// 屏幕上实际看到的旋转角（顺时针），把「容器声明的旋转」和「用户在 IINA 里转的角度」加起来。
+//
+// 两处来源都是顺时针：`video-params/rotate` 是 demux_lavf.c 把容器 display matrix 的
+// 逆时针角度取反后得到的，`video-rotate` 是 IINA 旋转菜单设的。mpv 在
+// f_decoder_wrapper.c 里就是 `(codec->rotate + video_rotate) % 360`，照抄即可。
+//
+// `video-rotate = -1` 是 mpv 的「不旋转」开关，此时它把 rotate 整个清零，所以整体按 0 算。
+// 只处理 90 的整数倍：mpv 的 video-rotate 本身也只接受 90 的倍数。
+function displayRotation() {
+  let fromContainer = 0;
+  let fromUser = 0;
+  try {
+    // IINA 的 mpv 桥只有 getNumber / getString / getFlag / getNative，没有 get()
+    fromContainer = mpv.getNumber("video-params/rotate") || 0;
+  } catch (e) {
+    /* 流没有这个属性时按 0 */
+  }
+  try {
+    fromUser = mpv.getNumber("video-rotate");
+  } catch (e) {
+    fromUser = 0;
+  }
+  if (!isFinite(fromUser) || fromUser < 0) return 0;
+  const net = (((fromContainer + fromUser) % 360) + 360) % 360;
+  return net % 90 === 0 ? net : 0;
+}
+
+// ffmpeg 的 transpose 滤镜：1 = 顺时针 90，2 = 逆时针 90。180 用两次翻转避免再采样。
+function transposeFilter(deg) {
+  if (deg === 90) return "transpose=1";
+  if (deg === 180) return "hflip,vflip";
+  if (deg === 270) return "transpose=2";
+  return "";
+}
+
 async function remux(src) {
   if (/\.mp4$/i.test(src)) return;
   const ff = resolveFfmpeg();
@@ -1195,6 +1235,8 @@ async function remux(src) {
   const probe = resolveFfprobe(ff);
   const codec = probe ? await probeVideoCodec(probe, src) : "";
   const keyframe = probe ? await probeFirstKeyframe(probe, src) : -1;
+  // 停止录制那一刻抓到的角度（见 stopRecording）——那时播放器还在这个文件上
+  const rot = state.rotation || 0;
 
   const bsf =
     codec === "h264" ? "h264_mp4toannexb" : codec === "hevc" ? "hevc_mp4toannexb" : "";
@@ -1228,9 +1270,28 @@ async function remux(src) {
 
     // Pass 2 — MP4 with the regenerated parameter sets. faststart puts `moov` up front
     // so Finder/Quick Look can read metadata without scanning the whole file.
-    const pass2 = ["-hide_banner", "-loglevel", "error", "-y", "-i", tmp];
-    pass2.push("-map", "0:v:0", "-map", "0:a:0?", "-dn", "-sn", "-c", "copy");
-    if (codec === "hevc") pass2.push("-tag:v", "hvc1"); // AVFoundation only takes hvc1
+    //
+    // 旋转：`stream-record` 写的是原始包，画面朝向跟播放时看到的无关，所以在这一步补。
+    //   follow（默认）—— 写 display matrix，零重编码，播放器按矩阵旋转显示
+    //   bake          —— 重编码把像素真的转过来，慢且有损，但不怕元数据被剥掉
+    const mode = String(pref("rotateMode", "follow") || "follow");
+    const rotate = rot > 0 && mode !== "off" ? rot : 0;
+    const bake = rotate > 0 && mode === "bake";
+
+    const pass2 = ["-hide_banner", "-loglevel", "error", "-y"];
+    // -display_rotation 是输入选项，必须写在 -i 之前；它按逆时针计角度，所以要取补角。
+    if (rotate && !bake) pass2.push("-display_rotation", String((360 - rotate) % 360));
+    pass2.push("-i", tmp);
+    pass2.push("-map", "0:v:0", "-map", "0:a:0?", "-dn", "-sn");
+    if (bake) {
+      pass2.push("-vf", transposeFilter(rotate));
+      // crf 18 + veryfast：肉眼接近无损，又不会让长录制的收尾拖太久
+      pass2.push("-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p");
+      pass2.push("-c:a", "copy");
+    } else {
+      pass2.push("-c", "copy");
+      if (codec === "hevc") pass2.push("-tag:v", "hvc1"); // AVFoundation only takes hvc1
+    }
     pass2.push("-map_metadata", "-1");
     pass2.push("-movflags", "+faststart", "-avoid_negative_ts", "make_zero", out);
 

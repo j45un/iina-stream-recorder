@@ -50,6 +50,9 @@ const OVERLAY_LOAD_DELAY = 120;
 const ffmpegCalls = [];
 // 让第二趟 ffmpeg 失败：用来验证失败路径不会留下半成品 MP4
 let ffmpegFail = false;
+// 旋转：容器自带的角度（video-params/rotate）与用户在 IINA 里转的角度（video-rotate）
+let rotateContainer = 0;
+let rotateUser = 0;
 const ffprobeCalls = [];
 let ffprobeCodec = "h264";
 
@@ -89,7 +92,11 @@ const iina = {
       if (k === "media-title") return "测试频道 4K";
       return "";
     },
-    getNumber: () => 0,
+    getNumber: (k) => {
+      if (k === "video-params/rotate") return rotateContainer;
+      if (k === "video-rotate") return rotateUser;
+      return 0;
+    },
     set: (k, v) => {
       if (k === "stream-record") {
         recordPath = v;
@@ -597,6 +604,62 @@ function sleep(ms) {
     "失败时提示保留了原始文件"
   );
   ffmpegFail = false;
+
+  // ---- 旋转：跟随 IINA 的角度 ----
+  // IINA 的旋转菜单设 video-rotate（顺时针），容器自带的旋转在 video-params/rotate，
+  // mpv 在 f_decoder_wrapper.c 里把两者相加。ffmpeg 的 -display_rotation 按逆时针计，
+  // 所以要取补角：顺时针 90° 写成 270。
+  rotateUser = 90;
+  prefs.rotateMode = "follow";
+  fileFormat = "flv";
+  iina.core.status.url = "https://live.example.com/room/789.flv";
+  toggle.action();
+  await sleep(300);
+  const flvRot = recordPath;
+  files.set(flvRot, 6 * 1024 * 1024);
+  toggle.action();
+  await sleep(1500);
+
+  const rotArgs = ffmpegCalls[ffmpegCalls.length - 1];
+  const rotAt = rotArgs.indexOf("-display_rotation");
+  assert(rotAt >= 0, "跟随模式把角度写进 MP4（-display_rotation）");
+  assert(
+    rotArgs[rotAt + 1] === "270",
+    "顺时针 90° 映射成 270（该参数按逆时针计）：" + rotArgs[rotAt + 1]
+  );
+  assert(rotAt < rotArgs.indexOf("-i"), "-display_rotation 是输入选项，必须排在 -i 之前");
+  assert(rotArgs[rotArgs.indexOf("-c") + 1] === "copy", "写矩阵这条路不重编码");
+
+  // bake：把像素真的转过来
+  prefs.rotateMode = "bake";
+  iina.core.status.url = "https://live.example.com/room/790.flv";
+  toggle.action();
+  await sleep(300);
+  const flvBake = recordPath;
+  assert(flvBake !== flvRot, "第三次录制换了新文件名：" + flvBake);
+  files.set(flvBake, 6 * 1024 * 1024);
+  toggle.action();
+  await sleep(1800);
+
+  const bakeArgs = ffmpegCalls[ffmpegCalls.length - 1];
+  assert(bakeArgs.indexOf("transpose=1") >= 0, "bake 模式用 transpose=1 真的转像素");
+  assert(bakeArgs.indexOf("libx264") >= 0, "bake 模式必须重编码");
+  assert(bakeArgs.indexOf("-display_rotation") < 0, "bake 模式不再写矩阵");
+
+  // off：不碰旋转
+  prefs.rotateMode = "off";
+  iina.core.status.url = "https://live.example.com/room/791.flv";
+  toggle.action();
+  await sleep(300);
+  const flvOff = recordPath;
+  files.set(flvOff, 6 * 1024 * 1024);
+  toggle.action();
+  await sleep(1500);
+  assert(
+    ffmpegCalls[ffmpegCalls.length - 1].indexOf("-display_rotation") < 0,
+    "off 模式不写旋转"
+  );
+  rotateUser = 0;
 
   // ---- 选目录：utils.chooseFile 返回的是 Promise，必须 await 之后再存 ----
   // 少一个 await 就会把 Promise 写进偏好，落到 plist 里是 "[object Object]"，

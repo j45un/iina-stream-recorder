@@ -1,8 +1,8 @@
 {
   "name": "Live Recorder",
   "identifier": "com.j45un.iina-live-recorder",
-  "version": "1.0.2",
-  "ghVersion": 3,
+  "version": "1.0.3",
+  "ghVersion": 4,
   "ghRepo": "j45un/iina-stream-recorder",
   "description": "为直播流一键录制：边看边存、定时停止、断流自动续录、可选转封装 MP4。",
   "author": {
@@ -26,6 +26,7 @@
     "showIndicator": true,
     "autoResume": true,
     "remuxToMp4": false,
+    "rotateMode": "follow",
     "revealInFinder": true,
     "ffmpegPath": "",
     "autoStart": false

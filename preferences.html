@@ -215,6 +215,19 @@
       </label>
     </div>
 
+    <div class="row">
+      <label class="title" for="rotateMode" data-i18n="rot.title">成品画面旋转</label>
+      <select id="rotateMode">
+        <option value="follow" data-i18n="rot.follow">跟随 IINA 的旋转（写进 MP4，不重编码）</option>
+        <option value="bake" data-i18n="rot.bake">跟随 IINA 的旋转（重编码画面）</option>
+        <option value="off" data-i18n="rot.off">不处理</option>
+      </select>
+      <p class="help" data-i18n-html="rot.help">
+        只在开启「结束后转封装为 MP4」时生效。默认把角度写进 MP4 的 display
+        matrix，播放器按它旋转显示，零重编码、不损失画质；选「重编码画面」会把像素真的转过来，耗时更长且有轻微画质损失。
+      </p>
+    </div>
+
     <div class="check">
       <input id="revealInFinder" type="checkbox" />
       <label for="revealInFinder">
@@ -278,6 +291,12 @@
             "remux.title": "结束后转封装为 MP4",
             "remux.help":
               "调用 ffmpeg 做 <code>-c copy</code> 无损转封装，成功后直接删除原文件（不进废纸篓）。没有 ffmpeg 时自动跳过。",
+            "rot.title": "成品画面旋转",
+            "rot.follow": "跟随 IINA 的旋转（写进 MP4，不重编码）",
+            "rot.bake": "跟随 IINA 的旋转（重编码画面）",
+            "rot.off": "不处理",
+            "rot.help":
+              "只在开启「结束后转封装为 MP4」时生效。默认把角度写进 MP4 的 display matrix，播放器按它旋转显示，零重编码、不损失画质；选「重编码画面」会把像素真的转过来，耗时更长且有轻微画质损失，适合上传到会丢弃元数据的平台。",
             "reveal.title": "结束后在 Finder 中显示文件",
             "ffmpeg.title": "ffmpeg 路径",
             "ffmpeg.ph": "留空则自动在 PATH 与 Homebrew 目录中查找",
@@ -319,6 +338,12 @@
             "remux.title": "Remux to MP4 when finished",
             "remux.help":
               "Runs ffmpeg with <code>-c copy</code> (lossless), then deletes the original file outright (not to the Trash). Skipped when ffmpeg is missing.",
+            "rot.title": "Rotation in the output",
+            "rot.follow": "Follow IINA's rotation (written to MP4, no re-encode)",
+            "rot.bake": "Follow IINA's rotation (re-encode the picture)",
+            "rot.off": "Leave it alone",
+            "rot.help":
+              "Only applies when \"Remux to MP4 when finished\" is on. By default the angle goes into the MP4 display matrix — players rotate on playback, no re-encode, no quality loss. \"Re-encode the picture\" bakes the pixels so the rotation survives tools that strip metadata, at the cost of time and a slight quality loss.",
             "reveal.title": "Reveal the file in Finder when finished",
             "ffmpeg.title": "ffmpeg path",
             "ffmpeg.ph": "Empty means search PATH and the Homebrew folders",
@@ -471,6 +496,17 @@
         bindCheck("autoStart", "autoStart", false);
         bindCheck("remuxToMp4", "remuxToMp4", false);
         bindCheck("revealInFinder", "revealInFinder", true);
+
+        // 成品旋转：字符串枚举，change 即时存（没有边输边存的必要）
+        var rotSelect = document.getElementById("rotateMode");
+        if (rotSelect) {
+          readPref("rotateMode", "follow", function (v) {
+            rotSelect.value = String(v || "follow");
+          });
+          rotSelect.addEventListener("change", function () {
+            writePref("rotateMode", rotSelect.value);
+          });
+        }
       })();
     </script>
   </body>

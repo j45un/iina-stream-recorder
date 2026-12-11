@@ -2,6 +2,16 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [1.0.3] — 2026-12-11
+
+### 新增
+
+- **成品画面旋转**：转封装时把「容器自带旋转 + IINA 里的旋转」补进成品。`stream-record` 写的是原始包，画面朝向跟播放时看到的无关，所以这一步只能放在转封装里。
+  - 默认写 MP4 的 display matrix（`tkhd` 矩阵），零重编码、分辨率与画质都不变
+  - 设置页可切成「重编码画面」：`-vf transpose` + libx264 crf 18，像素真的转过来，适合上传到会丢弃元数据的平台
+  - 角度来源：`video-params/rotate`（容器声明）+ `video-rotate`（IINA 旋转菜单），都是顺时针，相加后取 `(360 - x) % 360` 喂给 ffmpeg 的 `-display_rotation`（该参数按逆时针计）；`video-rotate = -1`（mpv 的「不旋转」）按 0 处理
+  - 只在开启「结束后转封装为 MP4」时生效——FLV/TS 没有 display matrix 这种机制
+
 ## [1.0.2] — 2026-12-11
 
 ### 修复
