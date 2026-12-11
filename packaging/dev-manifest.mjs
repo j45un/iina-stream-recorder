@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// Writes the manifest that `make dev` puts in plugin/, so IINA can load the plugin
+// Writes the manifest that `make dev` puts in build/dev/, so IINA can load the dev
 // directory as a development plugin next to an installed copy.
 //
-//     node packaging/dev-manifest.mjs Info.json plugin/Info.json
+//     node packaging/dev-manifest.mjs Info.json build/dev/Info.json
 //
 // Why a second manifest at all: IINA only loads a plugin directory that carries its own
 // Info.json, and the real one lives at the repository root, where IINA's update check
@@ -49,7 +49,7 @@ const invokedDirectly =
 if (invokedDirectly) {
   const [src, out] = process.argv.slice(2);
   if (!src || !out) {
-    console.error("usage: dev-manifest.mjs <root Info.json> <plugin Info.json>");
+    console.error("usage: dev-manifest.mjs <root Info.json> <dev Info.json>");
     process.exit(2);
   }
   const dev = writeDevManifest(src, out);

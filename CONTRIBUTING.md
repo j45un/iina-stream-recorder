@@ -11,13 +11,13 @@
 
 ```
 Info.json          包内布局的清单，也是 IINA 更新检查读的那份（repo 根）
-plugin/            运行时文件：main.js / overlay.html / preferences.html
+main.js            全部逻辑；overlay.html / preferences.html 是它的两个页面
 tests/             用 mock 的 iina 对象跑主链路的自测
 packaging/         打包与校验脚本
 scripts/           dev 挂载、修复历史 MP4 的运维脚本
 ```
 
-`plugin/Info.json` 是 `make dev` 生成的，已 gitignore——它带 `.dev` 后缀的 identifier，让开发版能和正式安装的版本共存。
+运行时文件（`main.js` / `overlay.html` / `preferences.html`）必须待在仓库根：IINA 的源码安装兜底路径会把仓库根直接当插件目录按 `entry` 找文件。`make dev` 另外在 `build/dev/` 里拼一份带 `.dev` 后缀 identifier 的清单 + 三个软链，让开发版能和正式安装的版本共存。
 
 ## 开发循环
 

@@ -28,17 +28,23 @@ NAME="LiveRecorder-${VERSION}.iinaplgz"
 echo "打包 Live Recorder ${VERSION}（ghVersion ${GHVER}）"
 
 # 门禁：语法 + 自测。任何一步失败都不产出包，免得留下一个看着像成品的旧文件。
-node --check "$ROOT/plugin/main.js"
+node --check "$ROOT/main.js"
 ( cd "$ROOT" && node tests/simulate.js > /dev/null )
 
 rm -rf "$STAGE"
 mkdir -p "$STAGE"
 
-# 包内布局 = 根 Info.json + plugin/ 下的运行时文件（不含 dev 专用的 plugin/Info.json）。
+# 包内布局 = 根 Info.json + 根上的运行时文件。
+#
+# 运行时文件必须待在仓库根，不能挪进子目录：IINA 从 GitHub 安装时，如果拿不到 latest
+# release 里的 .iinaplgz（比如 api.github.com 被限流），会退回去下 archive/main.zip，
+# 再 `mv <解包目录>/*/* <插件目录>/` —— 也就是把仓库根直接当成插件目录，然后按 entry
+# 找 main.js。放进 plugin/ 的话那条路径必然找不到 entry，用户看到的是「IINA 无法加载
+# 此插件，可能是格式错误」，而且和真正的包损坏长得一模一样。
 cp "$ROOT/Info.json" "$STAGE/"
-for f in "$ROOT"/plugin/*; do
-  [ "$(basename "$f")" = "Info.json" ] && continue
-  cp "$f" "$STAGE/"
+for f in main.js overlay.html preferences.html; do
+  [ -f "$ROOT/$f" ] || { echo "pack: 缺少运行时文件 $f" >&2; exit 1; }
+  cp "$ROOT/$f" "$STAGE/"
 done
 [ -f "$ROOT/LICENSE" ] && cp "$ROOT/LICENSE" "$STAGE/"
 

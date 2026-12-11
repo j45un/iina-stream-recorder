@@ -26,7 +26,7 @@ jobs:
 
       - name: 语法检查
         run: |
-          node --check plugin/main.js
+          node --check main.js
           bash -n packaging/pack.sh packaging/zip-plugin.sh packaging/verify-package.sh scripts/dev.sh scripts/fix-mp4.sh
 
       - name: 逻辑自测

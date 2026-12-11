@@ -2,12 +2,17 @@
 #
 # dev.sh link | unlink
 #
-# 开发模式：把 plugin/ 目录挂进 IINA 的插件目录，改代码重启 IINA 即生效。
+# 开发模式：在 build/dev/ 里拼出一个插件目录挂进 IINA，改 main.js 重启 IINA 即生效。
 #
-# 为什么挂 plugin/ 而不是仓库根：根目录放的是「包内布局」的 Info.json（IINA 的更新检查
-# 读的就是它），entry 写的是 main.js；而源码在 plugin/ 下，路径对不上。所以 dev 用
-# packaging/dev-manifest.mjs 生成一份 plugin/Info.json，identifier 带 .dev 后缀，
-# 这样开发版能和正式安装的版本共存，不会互相顶掉。
+# 为什么不直接把仓库根挂进去：根上的 Info.json 是「正式发布」那份，identifier 不带
+# .dev 后缀。IINA 只允许一个同 identifier 的插件，dev 版会和已安装的正式版撞车
+# （loadPlugins() 会给第二个的 identifier 追加 UUID，连带 enabled 标记、偏好、数据目录
+# 全部错位）。所以 dev 目录里放一份改过 identifier 的 Info.json，运行时文件用软链指回
+# 仓库根——改代码不用重新 link。
+#
+# 运行时文件为什么必须在仓库根：IINA 从 GitHub 安装时，release 里没有 .iinaplgz 就退回
+# `archive/main.zip` + `mv */*`，把仓库根当插件目录按 entry 找 main.js。放到子目录里会
+# 让那条兜底路径永远失败。
 #
 # 不用 `iina-plugin link`：它会把目录名后缀再叠一次（foo.iinaplugin-dev.iinaplugin-dev），
 # 而它做的事就是建一个软链，这里直接建，名字可控。
@@ -17,12 +22,14 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PLUGINS_DIR="$HOME/Library/Application Support/com.colliderli.iina/plugins"
 LINK_NAME="live-recorder.iinaplugin-dev"
 LINK="$PLUGINS_DIR/$LINK_NAME"
+DEV_DIR="$ROOT/build/dev"
 
 action="${1:-link}"
 
 remove_stale() {
   # 早期版本把仓库根直接挂进去过（iina-stream-recorder.iinaplugin-dev），
   # 那份用的是正式 identifier，留着会和 dev 版同时出现在菜单里。
+  # plugin.iinaplugin-dev 是运行时文件还放在 plugin/ 时留下的。
   for old in "$PLUGINS_DIR/iina-stream-recorder.iinaplugin-dev" "$PLUGINS_DIR/plugin.iinaplugin-dev"; do
     if [ -L "$old" ]; then
       rm -f "$old"
@@ -33,12 +40,18 @@ remove_stale() {
 
 case "$action" in
   link)
-    node "$ROOT/packaging/dev-manifest.mjs" "$ROOT/Info.json" "$ROOT/plugin/Info.json"
+    rm -rf "$DEV_DIR"
+    mkdir -p "$DEV_DIR"
+    node "$ROOT/packaging/dev-manifest.mjs" "$ROOT/Info.json" "$DEV_DIR/Info.json"
+    for f in main.js overlay.html preferences.html; do
+      [ -f "$ROOT/$f" ] || { echo "dev: 缺少运行时文件 $f" >&2; exit 1; }
+      ln -s "$ROOT/$f" "$DEV_DIR/$f"
+    done
     mkdir -p "$PLUGINS_DIR"
     remove_stale
     if [ -L "$LINK" ]; then rm -f "$LINK"; fi
-    ln -s "$ROOT/plugin" "$LINK"
-    echo "dev: $LINK -> $ROOT/plugin"
+    ln -s "$DEV_DIR" "$LINK"
+    echo "dev: $LINK -> $DEV_DIR"
     echo "dev: 重启 IINA 生效；首次使用需在「设置 › 插件」里启用 “Live Recorder (dev)”"
     ;;
   unlink)

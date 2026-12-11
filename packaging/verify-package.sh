@@ -50,7 +50,7 @@ fi
 
 # The overlay is loaded by name at runtime, so a missing file would only show up as an
 # invisible indicator on a user's machine.
-if grep -q 'overlay.loadFile' "$ROOT/plugin/main.js"; then
+if grep -q 'overlay.loadFile' "$ROOT/main.js"; then
   printf '%s\n' "$LISTING" | grep -qx 'overlay.html' || fail "overlay.html is missing from the archive"
 fi
 

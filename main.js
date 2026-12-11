@@ -65,7 +65,7 @@ function pad(n) {
  * ------------------------------------------------------------------ */
 
 const PLUGIN_ID = "com.j45un.iina-live-recorder";
-// `make dev` links plugin/ with a manifest whose identifier carries a ".dev" suffix, so
+// `make dev` builds a dev bundle whose manifest identifier carries a ".dev" suffix, so
 // the dev build keeps its own settings and can sit next to an installed copy. IINA gives
 // the plugin no way to read its own identifier, so try the dev name first and fall back.
 const PLUGIN_IDS = [PLUGIN_ID + ".dev", PLUGIN_ID];
@@ -1239,6 +1239,9 @@ async function remux(src) {
     if (r2.status !== 0 || size <= 0) {
       osd(t("o.remuxFailed"));
       log.error("ffmpeg pass2 failed: " + (r2.stderr || r2.status));
+      // ffmpeg 失败时也会把 `out` 创建出来（0 字节或写到一半的 mp4）。留着的话用户
+      // 看到一个和源文件同名、双击打不开的空壳，比没有更糟。
+      await removeFile(out);
       return;
     }
 
@@ -1249,6 +1252,8 @@ async function remux(src) {
     if (srcSize > 0 && size < srcSize * 0.05) {
       osd(t("o.remuxTooSmall"));
       log.error("remux output too small: " + size + " vs " + srcSize);
+      // 截断的产物同样不能留：源文件还在，用户重试一次还能得到完整结果。
+      await removeFile(out);
       return;
     }
 
@@ -1260,6 +1265,7 @@ async function remux(src) {
     osd(t("o.remuxed", basename(out)));
   } catch (e) {
     await removeFile(tmp);
+    await removeFile(out);
     osd(t("o.remuxFailed"));
     log.error("ffmpeg exec error: " + e);
   }

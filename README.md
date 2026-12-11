@@ -40,7 +40,7 @@ IINA 的插件管理器支持直接输入仓库名：
 2. 输入 `j45un/iina-stream-recorder`
 3. 重启 IINA，在插件列表里启用 **Live Recorder**
 
-IINA 优先下载 latest release 里的 `*.iinaplgz`，这是**唯一受支持的安装方式**：仓库根是源码树（清单在根、运行时文件在 `plugin/`），而 `archive/main.zip` 的兜底路径会把整棵树当成插件目录，找不到 `entry`。所以发布时必须挂一个 `.iinaplgz` 资产，`release.yml` 已经自动做了这件事。
+IINA 优先下载 latest release 里的 `*.iinaplgz`；拿不到时（比如 `api.github.com` 被限流）退回 `archive/main.zip`，此时仓库根就是插件目录。两条路都必须能用，所以运行时文件放在仓库根、`release.yml` 负责挂 `.iinaplgz` 资产。
 
 ### 从源码装（开发）
 
@@ -273,11 +273,9 @@ BUG IN CLIENT OF LIBDISPATCH: trying to lock recursively
 
 ```
 Info.json             # 清单：元数据、权限、偏好默认值、ghRepo/ghVersion
-plugin/               # 运行时文件，打包时摊平到包根
-  main.js             #   全部逻辑（无构建步骤，纯 ES6）
-  overlay.html        #   录制中的悬浮指示层（不可点击）
-  preferences.html    #   偏好页，手写绑定（不依赖 data-pref-key 的隐式行为）
-  Info.json           #   `make dev` 生成，identifier 带 .dev 后缀（gitignored）
+main.js               # 全部逻辑（无构建步骤，纯 ES6）
+overlay.html          # 录制中的悬浮指示层（不可点击）
+preferences.html      # 偏好页，手写绑定（不依赖 data-pref-key 的隐式行为）
 packaging/
   pack.sh             # 打包：门禁 + 暂存 + 压缩 + 校验
   zip-plugin.sh       # 生成 IINA 认的 .iinaplgz（顶层平铺，无外层目录）
@@ -289,9 +287,12 @@ scripts/
   fix-mp4.sh          # 修复已录好的、macOS 无法预览的 MP4
 tests/simulate.js     # mock iina 对象跑主链路 + 文案表校验
 .github/              # CI、发布、main→master 镜像、issue/PR 模板
+build/                # 打包产物；build/dev 是 make dev 拼出的开发插件目录
 ```
 
-**为什么清单在根、源码在 `plugin/`**：IINA 从源码安装时下载 `archive/main.zip` 并 `mv */*`，要求根目录有 `Info.json`；更新检查则直接抓 `raw.githubusercontent.com/<ghRepo>/<branch>/Info.json`。而 `plugin/` 是一份「即将成为包根」的目录，`pack.sh` 把它摊平——所以根 `Info.json` 里的 `entry` 写的是 `main.js`，不是 `plugin/main.js`。
+**为什么运行时文件必须在仓库根**：IINA 从 GitHub 安装有两条路，先看 latest release 里有没有 `.iinaplgz`，没有（或者 `api.github.com` 被限流、请求失败）就退回下载 `archive/main.zip`，然后 `mv <解包目录>/*/* <插件目录>/` —— 也就是**把仓库根直接当成插件目录**，再按 `entry` 找 `main.js`。所以 `main.js` / `overlay.html` / `preferences.html` 放在子目录里会让这条兜底路径永远失败，报错是「IINA 无法加载此插件，可能是格式错误」，和真正的包损坏长得一模一样。更新检查另外直接抓 `raw.githubusercontent.com/<ghRepo>/<branch>/Info.json`，所以清单也在根。
+
+`make dev` 不直接挂仓库根，而是在 `build/dev/` 里拼一个目录：一份 identifier 带 `.dev` 的 `Info.json`，加上指回仓库根的三个运行时文件软链。这样开发版能和正式安装的版本共存，改 `main.js` 重启 IINA 即生效，不用重新 link。
 
 ## 发布
 
@@ -375,7 +376,7 @@ Intl.DateTimeFormat().resolvedOptions().locale   // → "zh-Hans-CN" / "en-US"
 
 实现要点：
 
-- `plugin/main.js` 和 `plugin/preferences.html` 各自持有一份 `I18N` 表——设置页是独立的 JS 上下文，没法 `import` 主文件，而 `file://` 下的 `fetch` 又被 CORS 挡着，所以只能各存一份
+- `main.js` 和 `preferences.html` 各自持有一份 `I18N` 表——设置页是独立的 JS 上下文，没法 `import` 主文件，而 `file://` 下的 `fetch` 又被 CORS 挡着，所以只能各存一份
 - 两份表由测试守护：`node tests/simulate.js` 会解析两个文件里的字典，断言中英 key 完全对齐、`t("…")` 与 `data-i18n*` 引用的 key 都有定义
 - 占位符用位置参数：`t("o.started", name)` → `开始录制：xxx` / `Recording: xxx`
 - 切换语言后菜单要重建，所以 `menuSignatureNow()` 把 locale 也算进签名，并有一个 2 秒轮询——IINA 的偏好没有变更事件，只能轮询

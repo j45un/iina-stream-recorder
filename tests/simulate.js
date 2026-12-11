@@ -6,10 +6,9 @@ const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
 
-// 运行时文件在 plugin/ 下，包内布局由 packaging/pack.sh 负责摊平
+// 运行时文件就在仓库根（IINA 的源码安装兜底路径要求 entry 在根上）
 const rootDir = path.join(__dirname, "..");
-const pluginDir = path.join(rootDir, "plugin");
-const source = fs.readFileSync(path.join(pluginDir, "main.js"), "utf8");
+const source = fs.readFileSync(path.join(rootDir, "main.js"), "utf8");
 
 const calls = [];
 const handlers = {};
@@ -49,6 +48,8 @@ const OVERLAY_LOAD_DELAY = 120;
 
 // 转封装相关
 const ffmpegCalls = [];
+// 让第二趟 ffmpeg 失败：用来验证失败路径不会留下半成品 MP4
+let ffmpegFail = false;
 const ffprobeCalls = [];
 let ffprobeCodec = "h264";
 
@@ -192,6 +193,11 @@ const iina = {
       if (bin === "ffmpeg") {
         ffmpegCalls.push(args);
         const out = args[args.length - 1];
+        if (ffmpegFail && args.indexOf("+faststart") >= 0) {
+          // 第二趟失败时 ffmpeg 也会把输出文件建出来（0 字节）——正是要清理的东西
+          files.set(out, 0);
+          return { status: 1, stdout: "", stderr: "Error opening output file" };
+        }
         files.set(out, 2 * 1024 * 1024);
         return { status: 0, stdout: "", stderr: "" };
       }
@@ -349,7 +355,7 @@ function sleep(ms) {
     assert(missing.length === 0, "t() 用到的 key 都有定义（缺失：" + JSON.stringify(missing) + "）");
   }
 
-  const prefHtml = fs.readFileSync(path.join(pluginDir, "preferences.html"), "utf8");
+  const prefHtml = fs.readFileSync(path.join(rootDir, "preferences.html"), "utf8");
   const prefDict = extractDict(prefHtml, "var I18N = {", "var FALLBACK");
   assert(!!prefDict, "preferences.html 里能找到 I18N 表");
   if (prefDict) {
@@ -564,6 +570,33 @@ function sleep(ms) {
     calls.some((c) => c[0] === "osd" && /已转封装为 MP4/.test(c[1])),
     "转封装成功有 OSD 提示"
   );
+
+  // ---- 转封装失败：不能留下 0 字节的 .mp4 ----
+  // 症状：ffmpeg 第二趟失败时已经把输出文件建出来了，用户收到「已保留原始文件」，
+  // 目录里却多一个和源文件同名的空壳 MP4——双击打不开，还容易被当成转封装成功。
+  ffmpegFail = true;
+  fileFormat = "flv";
+  iina.core.status.url = "https://live.example.com/room/456.flv";
+  toggle.action();
+  await sleep(300);
+  const flvFail = recordPath;
+  assert(flvFail !== flvPath, "第二次录制用了新文件名：" + flvFail);
+  files.set(flvFail, 4 * 1024 * 1024);
+  toggle.action();
+  await sleep(1500);
+
+  const mp4Fail = flvFail.replace(/\.[^.\/]+$/, "") + ".mp4";
+  assert(!files.has(mp4Fail), "转封装失败后不留空白 MP4：" + mp4Fail);
+  assert(files.has(flvFail), "转封装失败时原文件仍在");
+  assert(
+    calls.some((c) => c[0] === "exec" && c[1] === "/bin/rm" && c[2].indexOf(mp4Fail) >= 0),
+    "失败路径显式删掉了半成品"
+  );
+  assert(
+    calls.some((c) => c[0] === "osd" && /已保留原始文件/.test(c[1])),
+    "失败时提示保留了原始文件"
+  );
+  ffmpegFail = false;
 
   // 语言切换：偏好改成 en 后，下一次菜单重建应整体变英文（菜单签名里带 locale）
   prefs.language = "en";

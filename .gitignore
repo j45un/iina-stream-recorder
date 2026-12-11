@@ -1,11 +1,8 @@
 .DS_Store
 
-# 打包中间产物与最终包
+# 打包中间产物与最终包；build/dev 是 `make dev` 拼出来的开发插件目录
 build/
 *.iinaplgz
-
-# `make dev` 从根 Info.json 生成的 dev 清单（identifier 带 .dev 后缀），不纳入版本控制
-plugin/Info.json
 
 node_modules/
 
