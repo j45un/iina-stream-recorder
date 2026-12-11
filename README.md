@@ -174,6 +174,14 @@ mpv 源码 `demux/demux.c` 的 `update_opts()` 里对 `record_file` 做新旧值
 - **切台/换文件会先收尾**。插件监听 `file-loaded` 和 `end-file`，自动停止并保存上一段，不会把两个流写进同一个文件。
 - **App Store 版 IINA 受沙盒限制**，可能写不进 `~/Movies`；插件会自动回退到 `@data` 目录。要录到任意位置，用官网直装版。
 - **菜单项不就地改写**。多开时 IINA 会释放非活动窗口的菜单项，插件改为「整表重建」来规避（见下面第 4 个坑）。副作用是每次开始/停止录制会重建一次 Plugins 菜单，视觉上无感。
+- **画面旋转不进录制文件**。`stream-record` 写的是 demuxer 出来的原始包，而 IINA 的旋转设的是 `video-rotate`——mpv 在渲染层把 `codec->rotate + video_rotate` 合成到帧上，只影响显示，不进码流。所以录下来是原始朝向（源文件自带旋转元数据的也一样，容器头不跟着走）。想要成品是转过的，录完加一条 display matrix 即可，**不用重编码**：
+
+  ```bash
+  # IINA 里顺时针转了 90° → display_rotation 270（这个参数是逆时针）
+  ffmpeg -display_rotation 270 -i input.mp4 -c copy output.mp4
+  ```
+
+  实测 320x240 仍是 320x240，分辨率不变、耗时可忽略。前提是目标容器为 MP4/MOV——FLV/TS 没有 display matrix 这种机制，带不了旋转。
 
 ## 五个 IINA API 的坑（写插件时踩过）
 
