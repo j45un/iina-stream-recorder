@@ -2,6 +2,13 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [1.0.2] — 2026-12-11
+
+### 修复
+
+- 「录制选项 › 选择保存目录…」现在能真正存下路径。IINA 的 `utils.chooseFile` 返回的是 **Promise**，之前没 `await` 就写进偏好，落到 plist 里是字符串 `"[object Object]"`，之后每次录制都往一个叫 `[object Object]` 的目录写
+- `make undev` 在 C locale 下报 `LINK: unbound variable`：`$LINK` 后面紧跟中文全角逗号，某些 locale 会把那个字节当成变量名的一部分。变量统一改成 `${LINK}` 形式
+
 ## [1.0.1] — 2026-12-11
 
 ### 修复
