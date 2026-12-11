@@ -51,6 +51,9 @@ let ffprobeCodec = "h264";
 // 菜单：多开崩溃回归用
 const menuMutations = [];
 let menuRebuilds = 0;
+// 一级菜单分组：IINA 只渲染前 5 个一级项，其余塞进「More…」
+let topLevel = [];
+let builtTopLevel = [];
 
 const iina = {
   core: {
@@ -130,11 +133,17 @@ const iina = {
       return item;
     },
     separator: () => ({ separator: true }),
-    addItem: (item) => calls.push(["menu.add", item.title]),
+    addItem: (item) => {
+      calls.push(["menu.add", item && item.title]);
+      topLevel.push(item && item.separator ? "<separator>" : String(item && item.title));
+    },
     forceUpdate: () => calls.push(["menu.forceUpdate"]),
     removeAllItems: () => {
       menuRebuilds++;
       menuItems.length = 0;
+      // 记住最近一次完整构建的一级菜单，用来断言「只有一个区块」
+      builtTopLevel = topLevel.slice();
+      topLevel.length = 0;
     },
   },
   utils: {
@@ -331,6 +340,17 @@ function sleep(ms) {
     "录制开始后仍没有任何菜单项被改写（多开不崩）"
   );
   assert(menuRebuilds >= 2, "状态变化走整表重建而不是就地改写（" + menuRebuilds + " 次）");
+
+  // 菜单只有「一个区块」：无分隔符、一级项不超过 5 个（IINA 超过就把剩下的塞进 More…，
+  // 看上去就像被拆成了好几个插件）
+  assert(
+    builtTopLevel.every((t) => t !== "<separator>"),
+    "一级菜单没有分隔符：" + JSON.stringify(builtTopLevel)
+  );
+  assert(
+    builtTopLevel.length <= 5,
+    "一级菜单不超过 5 项（IINA 硬限制），实际 " + builtTopLevel.length + "：" + JSON.stringify(builtTopLevel)
+  );
 
   assert(recordPath.length > 0, "开始录制后 stream-record 已设置");
   assert(

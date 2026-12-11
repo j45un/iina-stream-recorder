@@ -1182,6 +1182,10 @@ function buildMenuItems() {
     currentMinutes = 0;
   }
 
+  // IINA renders at most FIVE first-level items per plugin; everything after that is
+  // pushed into a "More…" submenu (MenuController.updatePluginMenu increments its counter
+  // for every item, separators included). So keep this list short, flat and separator-free
+  // — one contiguous block, otherwise the group reads like several different plugins.
   menu.addItem(
     menu.item(
       state.active ? "停止录制并保存" : "开始录制直播",
@@ -1192,7 +1196,6 @@ function buildMenuItems() {
       { keyBinding: "Ctrl+Shift+r" }
     )
   );
-  menu.addItem(menu.separator());
 
   const durationMenu = menu.item("定时停止");
   [
@@ -1212,7 +1215,6 @@ function buildMenuItems() {
     );
   });
   menu.addItem(durationMenu);
-  menu.addItem(menu.separator());
 
   menu.addItem(
     menu.item("录制状态", function () {
@@ -1235,8 +1237,11 @@ function buildMenuItems() {
     })
   );
 
-  menu.addItem(
-    menu.item("选择录制保存目录…", function () {
+  // Everything used occasionally lives in one submenu so the top level stays at four
+  // items — that is what keeps the whole plugin inside a single visual group.
+  const optionsMenu = menu.item("录制选项");
+  optionsMenu.addSubMenuItem(
+    menu.item("选择保存目录…", function () {
       let dir = "";
       try {
         dir = utils.chooseFile("选择录制保存目录", { chooseDir: true });
@@ -1254,8 +1259,7 @@ function buildMenuItems() {
       }
     })
   );
-
-  menu.addItem(
+  optionsMenu.addSubMenuItem(
     menu.item("打开录制文件夹", function () {
       const dir = state.dir || String(pref("outputDir", "") || "");
       const target = dir ? expand(dir) : expand("~/Movies/IINA Recordings");
@@ -1266,11 +1270,10 @@ function buildMenuItems() {
       }
     })
   );
-
   // Troubleshooting aid: the badge lives in a WKWebView, so there is no way to tell from
   // the outside whether it loaded, whether it was shown, or whether messages get through.
   // This prints the whole chain in one line and reveals the log file.
-  menu.addItem(
+  optionsMenu.addSubMenuItem(
     menu.item("悬浮层自检", function () {
       const parts = [
         "API " + (overlaySupported() ? "可用" : "缺失"),
@@ -1300,6 +1303,7 @@ function buildMenuItems() {
       }, 1600);
     })
   );
+  menu.addItem(optionsMenu);
 }
 
 /* ------------------------------------------------------------------ *
