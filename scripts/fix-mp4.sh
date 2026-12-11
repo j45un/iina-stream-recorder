@@ -80,7 +80,7 @@ fix_one() {
     h264) bsf="h264_mp4toannexb" ;;
     hevc) bsf="hevc_mp4toannexb" ;;
     "")   red "  读不出视频流，跳过"; return 1 ;;
-    *)    red "  不支持的编码 $codec，跳过"; return 1 ;;
+    *)    red "  不支持的编码 ${codec}，跳过"; return 1 ;;
   esac
   echo "  编码：$codec"
 

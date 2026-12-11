@@ -57,9 +57,9 @@ case "$action" in
   unlink)
     if [ -L "$LINK" ]; then
       rm -f "$LINK"
-      echo "dev: 已移除 $LINK，重启 IINA 生效"
+      echo "dev: 已移除 ${LINK}，重启 IINA 生效"
     else
-      echo "dev: 没有找到 $LINK"
+      echo "dev: 没有找到 ${LINK}"
     fi
     remove_stale
     ;;
