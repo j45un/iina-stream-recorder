@@ -115,9 +115,28 @@ ffmpeg -i tmp.ts -map 0:v:0 -map 0:a:0? -dn -sn -c copy \
 
 换句话说：即使你把悬浮层关掉，录出来的文件也一模一样。它纯粹是给你自己看的状态提示。
 
-实现上：`overlay.loadFile("overlay.html")` + `overlay.setClickable(false)`，每 1 秒通过 `postMessage` 更新一次计时，每 3 秒 `stat` 一次文件大小。不可点击，鼠标事件全部穿透给播放器。
+实现上：`overlay.loadFile("overlay.html")`，每 1 秒通过 `postMessage` 更新一次计时，每 3 秒 `stat` 一次文件大小。不可点击，鼠标事件全部穿透给播放器。
 
 注意 `overlay.loadFile()` 是**异步生效**的（见下方第 3 个坑），所以插件不会在 `loadFile` 后立刻 `show()`，而是在 4 秒窗口内每 250ms 重试一次，直到 webview 真正就绪。
+
+### 悬浮层不显示时怎么查
+
+它渲染在一个 WKWebView 里，从外面完全看不出来卡在哪一段，而且 IINA 的每个 overlay 调用失败时都是**静默返回**。所以插件做了三段可观测：
+
+1. 页面加载后主动回传 `hello`（带视口尺寸和胶囊位置），收到 `state` 后回传 `ack`
+2. 每一步都追加到 `@data/overlay-debug.log`（每次启动清空，只保留 300 行）
+3. 菜单 **插件 › 悬浮层自检**：立刻尝试显示一次，并把整条链路打在 OSD 上——
+   `API 可用，开关 开，loadFile 已调用，加载事件 有，页面 已加载，消息 通，show 次数 3`，1.6 秒后在 Finder 里显示日志文件
+
+对照着读：
+
+| 现象 | 说明 |
+| --- | --- |
+| `loadFile 未调用` | `showIndicator` 关了，或 `iina.overlay` 不存在 |
+| `loadFile 已调用` + `加载事件 无` | webview 没加载完：路径不对，或窗口还没加载好 |
+| `加载事件 有` + `页面 无响应` | 视图挂上了但页面没跑起来（`hello` 没发出来） |
+| `页面 已加载` + `消息 未通` | `postMessage` 到不了页面 |
+| 全都有 + 还是看不见 | 视图没挂在窗口上，或被别的视图盖住了 |
 
 ## 为什么用 `stream-record` 而不是 ffmpeg
 
@@ -160,6 +179,8 @@ overlay.postMessage("state", {});  // 被丢弃
 ```
 
 后两句一定失效——表现就是「悬浮层设了但看不见，日志里啥也没有」。正确做法是只发一次 `loadFile`，把 `show()`/`postMessage()` 推迟到 `iina.plugin-overlay-loaded` 事件（由 `PluginOverlayView.didFinish` 发出），并保留一段重试窗口兜底。
+
+**还有更隐蔽的一层**：`pluginInstance.overlayView` 是 `lazy var`，IINA 只在 `loadFile` 的 `DispatchQueue.main.async` 块里首次访问它，而 `PluginOverlayView.attachTo()`（创建容器 NSView + `addSubview`）**不在** `executeOnMainThread` 保护里。所以如果在 `loadFile` 之后立刻调 `overlay.setClickable(false)`，就会从插件的后台队列抢先触发这个懒加载 → AppKit 视图在非主线程上创建、挂载 → 视图层级静默损坏，`show()` 解的是那个没挂到窗口上的视图，屏幕上什么都不出现。现在 `setClickable` 只在加载事件之后才调（默认值本来就是 `false`，那行其实是多余的）。
 
 **另外**：`permissions` 是插件**加载时**从 `Info.json` 读的。给已装插件新增 `video-overlay` 权限后必须重启 IINA，否则 `loadFile()` 会抛 `overlay API called without permission.`（现在插件会 OSD 提示这一点）。
 
