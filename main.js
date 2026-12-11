@@ -39,6 +39,11 @@ const state = {
   overlayWantVisible: false, // recording wants the badge on screen
   overlayRetryTimer: null,
   overlayWarned: false,
+  overlayBound: false, // overlay.onMessage listeners registered
+  overlayPageSeen: false, // the page itself sent a message back
+  overlayAck: false, // a state message reached the page
+  overlayAckCount: 0,
+  overlayPaints: 0,
   pauseWarned: false,
 };
 
@@ -104,9 +109,15 @@ function readDiskPrefs() {
   }
 }
 
-function diskPrefs() {
+// `needKey` is the key we are about to look up. A snapshot that does not contain it may
+// simply predate the user adding that setting, so a miss forces a re-read instead of
+// returning a stale dict for a full second.
+function diskPrefs(needKey) {
   const now = Date.now();
-  if (now - diskPrefsCache.at < 1000) return diskPrefsCache.data;
+  const cached = diskPrefsCache.data;
+  if (cached && now - diskPrefsCache.at < 1000) {
+    if (!needKey || cached[needKey] !== undefined) return cached;
+  }
   diskPrefsCache.at = now;
   diskPrefsCache.data = readDiskPrefs();
   return diskPrefsCache.data;
@@ -121,7 +132,7 @@ function pref(key, fallback) {
   }
   const empty = v === undefined || v === null || (typeof fallback === "string" && v === "");
   if (empty) {
-    const disk = diskPrefs();
+    const disk = diskPrefs(key);
     if (disk && disk[key] !== undefined) v = disk[key];
   }
   if (v === undefined || v === null) return fallback;
@@ -361,6 +372,41 @@ async function getFileSize(p) {
 const OVERLAY_RETRY_WINDOW = 4000; // ms — how long we keep retrying after loadFile
 const OVERLAY_RETRY_STEP = 250; // ms
 
+/* The overlay is the one thing that cannot be verified from the outside: it renders in a
+ * WKWebView that never reaches the recording file, and every IINA overlay call fails
+ * silently when its internal flag is false. So each step is appended to a log file in the
+ * plugin data directory, and the page reports back through overlay.postMessage. The
+ * "悬浮层自检" menu item prints a summary on screen and reveals that file. */
+const DEBUG_LOG_NAME = "overlay-debug.log";
+const DEBUG_LOG_MAX = 300;
+let debugLines = [];
+
+function debugLogPath() {
+  try {
+    const dir = utils.resolvePath("@data/");
+    return dir ? String(dir).replace(/\/+$/, "") + "/" + DEBUG_LOG_NAME : "";
+  } catch (e) {
+    return "";
+  }
+}
+
+function dbg(msg) {
+  try {
+    log.log("[overlay] " + msg);
+  } catch (e) {
+    /* ignore */
+  }
+  debugLines.push(new Date().toISOString().slice(11, 23) + "  " + msg);
+  if (debugLines.length > DEBUG_LOG_MAX) debugLines.splice(0, debugLines.length - DEBUG_LOG_MAX);
+  const p = debugLogPath();
+  if (!p) return;
+  try {
+    file.write(p, debugLines.join("\n") + "\n");
+  } catch (e) {
+    /* ignore */
+  }
+}
+
 function overlaySupported() {
   return !!(overlay && overlay.loadFile && overlay.show && overlay.postMessage);
 }
@@ -390,22 +436,65 @@ function overlayUnavailable(msg) {
 // badge never receives a state message and stays invisible. So: issue the load exactly
 // once, then keep retrying paint until the webview is actually ready.
 function requestOverlay() {
-  if (!overlaySupported() || !indicatorEnabled()) return false;
+  if (!overlaySupported()) {
+    dbg("overlay API missing: " + typeof overlay);
+    return false;
+  }
+  if (!indicatorEnabled()) {
+    dbg("showIndicator is off — overlay not requested");
+    return false;
+  }
   if (state.overlayRequested) return true;
   try {
     overlay.loadFile("overlay.html");
+    dbg("loadFile(overlay.html) issued");
   } catch (e) {
+    dbg("loadFile threw: " + e);
     overlayUnavailable("悬浮指示层不可用，请重启 IINA 后重试（录制不受影响）");
     return false;
   }
   state.overlayRequested = true;
   state.overlayLoaded = false;
-  try {
-    overlay.setClickable(false); // clicks fall through to the player
-  } catch (e) {
-    /* ignore */
-  }
+  // NOTE: do NOT touch overlay.setClickable() here. It writes straight through to
+  // `pluginInstance.overlayView`, which is a `lazy var` that IINA initialises on the main
+  // queue inside loadFile's async block. Calling it from the plugin's own queue races that
+  // initialiser and can end up with two PluginOverlayViews — one attached to the window,
+  // one held by the instance — after which show() unhides the wrong one and nothing
+  // appears. The default is already `isClickable = false`, so there is nothing to set.
   return true;
+}
+
+// The page sends "hello" once it is alive and "ack" for every state message it renders.
+// Both directions are logged so a missing badge can be traced to load vs. delivery.
+function bindOverlayMessages() {
+  if (state.overlayBound) return;
+  state.overlayBound = true;
+  try {
+    overlay.onMessage("hello", function (data) {
+      state.overlayPageSeen = true;
+      dbg("page hello " + safeJson(data));
+      pushOverlayState(); // answer immediately so the badge starts counting at once
+    });
+    overlay.onMessage("ack", function (data) {
+      state.overlayAck = true;
+      state.overlayAckCount++;
+      if (state.overlayAckCount <= 2) dbg("page ack #" + state.overlayAckCount + " " + safeJson(data));
+    });
+    overlay.onMessage("error", function (data) {
+      dbg("page error " + safeJson(data));
+    });
+  } catch (e) {
+    state.overlayBound = false;
+    dbg("onMessage bind failed: " + e);
+  }
+}
+
+function safeJson(v) {
+  try {
+    return JSON.stringify(v);
+  } catch (e) {
+    return String(v);
+  }
 }
 
 function pushOverlayState() {
@@ -432,10 +521,18 @@ function stopOverlayRetry() {
 
 function paintOverlay() {
   if (!state.overlayWantVisible) return;
+  state.overlayPaints++;
   try {
-    overlay.show();
+    overlay.show(); // silently no-ops until IINA's overlayViewLoaded flag flips
   } catch (e) {
-    return; // not ready yet, the retry loop will try again
+    if (state.overlayPaints <= 2) dbg("show threw: " + e);
+    return;
+  }
+  // After ~1.2s the flag must be set even if the load event was missed, so subscribe here
+  // as well instead of depending on iina.plugin-overlay-loaded alone.
+  if (state.overlayPaints === 5) {
+    bindOverlayMessages();
+    if (!state.overlayLoaded) dbg("no load event after 1.25s, subscribing anyway");
   }
   pushOverlayState();
 }
@@ -443,6 +540,7 @@ function paintOverlay() {
 function showOverlay() {
   if (!requestOverlay()) return;
   state.overlayWantVisible = true;
+  dbg("showOverlay");
   paintOverlay();
 
   stopOverlayRetry();
@@ -455,6 +553,7 @@ function showOverlay() {
     if (Date.now() > deadline) {
       stopOverlayRetry();
       if (!state.overlayLoaded) {
+        dbg("retry window expired without load event");
         overlayUnavailable("悬浮指示层可能未显示（录制不受影响）");
       }
       return;
@@ -480,11 +579,14 @@ function hideOverlay() {
 function handleOverlayLoaded() {
   if (!state.overlayRequested) return;
   state.overlayLoaded = true;
+  dbg("iina.plugin-overlay-loaded");
+  // Safe now: IINA has finished initialising the view on the main queue.
   try {
     overlay.setClickable(false);
   } catch (e) {
     /* ignore */
   }
+  bindOverlayMessages();
   if (state.overlayWantVisible) paintOverlay();
 }
 
@@ -1164,6 +1266,40 @@ function buildMenuItems() {
       }
     })
   );
+
+  // Troubleshooting aid: the badge lives in a WKWebView, so there is no way to tell from
+  // the outside whether it loaded, whether it was shown, or whether messages get through.
+  // This prints the whole chain in one line and reveals the log file.
+  menu.addItem(
+    menu.item("悬浮层自检", function () {
+      const parts = [
+        "API " + (overlaySupported() ? "可用" : "缺失"),
+        "开关 " + (indicatorEnabled() ? "开" : "关"),
+        "loadFile " + (state.overlayRequested ? "已调用" : "未调用"),
+        "加载事件 " + (state.overlayLoaded ? "有" : "无"),
+        "页面 " + (state.overlayPageSeen ? "已加载" : "无响应"),
+        "消息 " + (state.overlayAck ? "通" : "未通"),
+        "show 次数 " + state.overlayPaints,
+      ];
+      dbg("self-test: " + parts.join(" | "));
+      osd("悬浮层自检：" + parts.join("，"));
+      if (!state.overlayWantVisible) {
+        showOverlay();
+        // Not recording — drop the badge again so a test run does not leave a fake REC.
+        if (!state.active) setTimeout(hideOverlay, 8000);
+      }
+      setTimeout(function () {
+        const p = debugLogPath();
+        if (p) {
+          try {
+            file.showInFinder(p);
+          } catch (e) {
+            /* ignore */
+          }
+        }
+      }, 1600);
+    })
+  );
 }
 
 /* ------------------------------------------------------------------ *
@@ -1210,3 +1346,13 @@ setTimeout(function () {
 }, 1000);
 registerEvents();
 log.log("Live Recorder loaded");
+// Reset the diagnostic trail per launch so it always describes the current run.
+debugLines = [];
+dbg(
+  "boot: overlay=" +
+    (overlaySupported() ? "yes" : "no") +
+    " indicator=" +
+    (indicatorEnabled() ? "on" : "off") +
+    " data=" +
+    (debugLogPath() || "?")
+);

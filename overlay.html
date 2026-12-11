@@ -99,6 +99,7 @@
         // still appears even if a message is dropped.
         var base = null; // last known elapsed seconds
         var baseAt = 0; // when that value was received
+        var acks = 0;
 
         function pad(n) {
           return (n < 10 ? "0" : "") + n;
@@ -110,6 +111,26 @@
           var m = Math.floor((sec % 3600) / 60);
           var s = sec % 60;
           return (h > 0 ? pad(h) + ":" : "") + pad(m) + ":" + pad(s);
+        }
+
+        // Report back to the plugin so it can log whether this page really loaded and how
+        // big the viewport it got is. Without this a missing badge is indistinguishable
+        // from a badge rendered off-screen or at 0x0.
+        function report(kind, extra) {
+          try {
+            var r = badge.getBoundingClientRect();
+            var payload = {
+              w: window.innerWidth,
+              h: window.innerHeight,
+              dpr: window.devicePixelRatio || 1,
+              badge: [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)],
+              opacity: window.getComputedStyle(badge).opacity,
+            };
+            if (extra) for (var k in extra) payload[k] = extra[k];
+            iina.postMessage(kind, payload);
+          } catch (e) {
+            /* bridge missing */
+          }
         }
 
         function render() {
@@ -129,6 +150,10 @@
           }
           render();
           size.textContent = s.size || "";
+          if (acks < 2) {
+            acks++;
+            report("ack", { n: acks });
+          }
         }
 
         try {
@@ -136,6 +161,16 @@
         } catch (e) {
           /* bridge not ready — the badge still shows with its default text */
         }
+
+        window.addEventListener("load", function () {
+          report("hello");
+        });
+        setTimeout(function () {
+          report("hello"); // in case load already fired before the listener was attached
+        }, 300);
+        window.onerror = function (msg) {
+          report("error", { message: String(msg) });
+        };
 
         // Local 1 Hz clock keeps the timer smooth between plugin messages.
         setInterval(render, 500);

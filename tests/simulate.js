@@ -40,6 +40,7 @@ let overlayShown = false;
 // overlayViewLoaded 置 true，在此之前 show()/postMessage()/hide() 全部被静默丢弃。
 let overlayViewLoaded = false;
 let overlayDropped = 0;
+const overlayListeners = {};
 const OVERLAY_LOAD_DELAY = 120;
 
 // 转封装相关
@@ -232,6 +233,13 @@ const iina = {
       }
       if (name === "state") overlayStates.push(data);
     },
+    onMessage: (name, cb) => {
+      if (!overlayViewLoaded) {
+        overlayDropped++;
+        return;
+      }
+      overlayListeners[name] = cb;
+    },
     show: () => {
       if (!overlayViewLoaded) {
         overlayDropped++;
@@ -356,6 +364,12 @@ function sleep(ms) {
     "指示层收到秒数（页面本地计时用）"
   );
   assert(/^00:0/.test(lastState.elapsed), "指示层显示计时：" + (lastState && lastState.elapsed));
+
+  // 诊断链路：页面回传消息必须已订阅，且日志落到 @data（否则出问题时无法定位）
+  assert(!!overlayListeners.hello, "订阅页面 hello（确认 webview 真的加载了页面）");
+  assert(!!overlayListeners.ack, "订阅页面 ack（确认 state 消息真的投递到了页面）");
+  const debugPath = "/Users/test/plugins/.data/com.jasun.iina-live-recorder/overlay-debug.log";
+  assert(files.has(debugPath), "悬浮层诊断日志写到 @data：" + debugPath);
 
   // 录制状态菜单应报出实时大小
   files.set(recordPath, 1024 * 1024 * 3);
