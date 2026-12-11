@@ -19,9 +19,21 @@
 
 ## 安装
 
+### 从 GitHub 装（推荐给别人用）
+
+IINA 的插件管理器支持直接输入仓库名：
+
+1. 打开 IINA →「设置 › 插件」→「安装插件」→ 选 **From GitHub**
+2. 输入 `jasun/iina-stream-recorder`
+3. 重启 IINA，在插件列表里启用 **Live Recorder**
+
+IINA 会优先下载 latest release 里的 `*.iinaplgz`；没有 release 时退回 `archive/main.zip` 从源码装。
+
+### 从源码装（开发）
+
 ```bash
 ./install.sh            # 开发模式：软链，改代码重启 IINA 即生效
-./install.sh --copy     # 正式安装：复制进插件目录
+./install.sh --copy     # 正式安装：只复制插件文件
 ./install.sh --uninstall
 ```
 
@@ -224,21 +236,89 @@ BUG IN CLIENT OF LIBDISPATCH: trying to lock recursively
 
 ## 目录结构
 
+插件文件必须在**仓库根目录**——IINA 从源码安装时下载的是 `archive/main.zip`，解压后直接找根目录下的 `Info.json`。
+
 ```
-LiveRecorder.iinaplugin/
-  Info.json            # 元数据、权限、偏好默认值
-  main.js              # 全部逻辑（无构建步骤，纯 ES6）
-  overlay.html         # 录制中的悬浮指示层（不可点击）
-  preferences.html     # 偏好页，手写绑定（不依赖 data-pref-key 的隐式行为）
+Info.json              # 元数据、权限、偏好默认值、ghRepo/ghVersion
+main.js                # 全部逻辑（无构建步骤，纯 ES6）
+overlay.html           # 录制中的悬浮指示层（不可点击）
+preferences.html       # 偏好页，手写绑定（不依赖 data-pref-key 的隐式行为）
 tests/simulate.js      # mock iina 对象跑主链路，node tests/simulate.js
-install.sh             # 安装 / 卸载
+install.sh             # 本机安装 / 卸载
+release.sh             # 打包成 .iinaplgz + 打印发布命令
 fix-mp4.sh             # 修复已录好的、macOS 无法预览的 MP4
 ```
+
+## 发布
+
+### 1. 打包
+
+```bash
+./release.sh 1.0.1     # 改版本号、ghVersion 自动 +1、跑自测、打包
+./release.sh           # 不改版本，按现有 version 打包
+```
+
+产物：`build/LiveRecorder-<version>.iinaplgz`，里面只有 `Info.json` / `main.js` / `overlay.html` / `preferences.html` / `LICENSE`。
+
+`Info.json` 里有两个字段是给分发用的：
+
+| 字段 | 作用 |
+| --- | --- |
+| `ghRepo` | `owner/repo`，IINA 用它匹配安装来源、拼更新检查地址 |
+| `ghVersion` | 整数，**每次发版必须 +1**。IINA 拉 `raw.githubusercontent.com/<ghRepo>/master/Info.json`，比这个数变大才提示更新 |
+
+### 2. 推到 GitHub
+
+```bash
+git remote add origin git@github.com:jasun/iina-stream-recorder.git
+git push -u origin main
+git push origin main:master    # ← 重要，见下面
+git tag v1.0.0 && git push origin v1.0.0
+```
+
+**为什么要同时推 `master`**：IINA 安装读 `archive/main.zip`，更新检查读 `.../master/Info.json`，两个分支名在源码里是写死的。只推 `main` 的话用户永远收不到更新提示。
+
+### 3. 传 release
+
+```bash
+gh release create v1.0.0 build/LiveRecorder-1.0.0.iinaplgz \
+  --title "1.0.0" --notes "首个公开版本"
+```
+
+没有 `gh` 就去 `https://github.com/<owner>/<repo>/releases/new` 手动上传。**资产文件名必须保留 `.iinaplgz` 后缀**——IINA 就是靠这个后缀认出安装包的；没有它就只能退回源码安装。
+
+### 4. 上架官方列表（可选）
+
+`https://iina.io/plugins/` 那份列表不是自动抓的，要 PR：
+
+1. Fork `iina/iina`
+2. 改 `develop` 分支根目录的 `plugins.json`，按 name 字母序插一条：
+
+```json
+{
+  "name": "Live Recorder",
+  "url": "https://github.com/jasun/iina-stream-recorder",
+  "desc": "为直播流一键录制：边看边存、定时停止、断流续录、可选转封装 MP4。",
+  "id": "com.jasun.iina-live-recorder"
+}
+```
+
+3. 提 PR，等维护者合并
+
+`id` 必须和 `Info.json` 里的 `identifier` 完全一致。
+
+### 发版检查清单
+
+- [ ] `./release.sh <新版本>` 通过（脚本会先跑 `node --check` 和自测）
+- [ ] `Info.json` 的 `ghVersion` 比上一版大
+- [ ] release 里挂的是 `.iinaplgz`，不是 zip
+- [ ] `main` 和 `master` 都推了
+- [ ] 找台干净机器，用 `owner/repo` 走一遍 IINA 的安装流程
 
 ## 开发
 
 ```bash
-node --check LiveRecorder.iinaplugin/main.js
+node --check main.js
 node tests/simulate.js
 ./install.sh && open -a IINA
 ```
