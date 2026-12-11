@@ -13,7 +13,7 @@
 #
 # 用法：
 #   ./fix-mp4.sh 录像.mp4                # 生成 录像.fixed.mp4，原文件不动
-#   ./fix-mp4.sh 录像.mp4 --replace      # 修好后替换原文件（原文件进废纸篓）
+#   ./fix-mp4.sh 录像.mp4 --replace      # 修好后替换原文件（原文件直接删除，不进废纸篓）
 #   ./fix-mp4.sh ~/Movies/IINA\ Recordings   # 目录：处理里面所有 mp4
 #   ./fix-mp4.sh 录像.mp4 --check        # 只检查能不能被 macOS 解码
 #

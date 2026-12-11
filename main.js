@@ -923,7 +923,7 @@ async function remux(src) {
     if (r1.status !== 0) {
       osd("转封装失败，已保留原始文件");
       log.error("ffmpeg pass1 failed: " + (r1.stderr || r1.status));
-      await removeTemp(tmp);
+      await removeFile(tmp);
       return;
     }
 
@@ -936,7 +936,7 @@ async function remux(src) {
     pass2.push("-movflags", "+faststart", "-avoid_negative_ts", "make_zero", out);
 
     const r2 = await utils.exec(ff, pass2);
-    await removeTemp(tmp);
+    await removeFile(tmp);
 
     const size = file.exists(out) ? await getFileSize(out) : -1;
     if (r2.status !== 0 || size <= 0) {
@@ -945,24 +945,38 @@ async function remux(src) {
       return;
     }
 
-    try {
-      file.trash(src);
-    } catch (e) {
-      /* keep the original if trashing fails */
+    // Deleting the source is irreversible, so refuse when the MP4 came out suspiciously
+    // small (a truncated pass 2). A `-c copy` remux lands within a few percent of the
+    // source, so 5% is nowhere near any legitimate result.
+    const srcSize = await getFileSize(src);
+    if (srcSize > 0 && size < srcSize * 0.05) {
+      osd("转封装结果异常偏小，已保留原始文件");
+      log.error("remux output too small: " + size + " vs " + srcSize);
+      return;
     }
+
+    // Delete the source outright instead of moving it to the Trash: a long recording is
+    // hundreds of MB and would sit in the Trash until the user empties it manually.
+    // Only reached once pass 2 exited cleanly and the MP4 passed the size check.
+    await removeFile(src);
+    if (file.exists(src)) log.warn("原文件删除失败，仍保留：" + src);
     osd("已转封装为 MP4：" + basename(out));
   } catch (e) {
-    await removeTemp(tmp);
+    await removeFile(tmp);
     osd("转封装失败，已保留原始文件");
     log.error("ffmpeg exec error: " + e);
   }
 }
 
-async function removeTemp(p) {
+// Delete a file for real. iina.file.delete() refuses anything outside @tmp / @data
+// ("file.delete can only be called for @tmp and @data files"), and file.trash() leaves
+// the payload in the Trash. Shelling out to /bin/rm works for any path the plugin can
+// reach and actually removes the bytes.
+async function removeFile(p) {
   try {
     await utils.exec("/bin/rm", ["-f", p]);
   } catch (e) {
-    /* ignore */
+    log.warn("rm failed: " + e);
   }
 }
 

@@ -458,9 +458,11 @@ function sleep(ms) {
   assert(p2.indexOf("-map_metadata") >= 0, "第二趟不继承源文件的垃圾元数据");
   assert(/\.mp4$/.test(p2[p2.length - 1]), "第二趟输出 .mp4：" + p2[p2.length - 1]);
   assert(
-    calls.some((c) => c[0] === "trash" && c[1] === flvPath),
-    "转封装成功后原文件进废纸篓"
+    calls.some((c) => c[0] === "exec" && c[1] === "/bin/rm" && c[2].indexOf(flvPath) >= 0),
+    "转封装成功后原文件被直接删除（/bin/rm）"
   );
+  assert(!calls.some((c) => c[0] === "trash"), "不再把原文件移进废纸篓");
+  assert(!files.has(flvPath), "原文件已从磁盘移除");
   assert(!files.has(flvPath.replace(/\.[^.\/]+$/, "") + ".remux.tmp.ts"), "中间 TS 已清理");
   assert(
     calls.some((c) => c[0] === "osd" && /已转封装为 MP4/.test(c[1])),
