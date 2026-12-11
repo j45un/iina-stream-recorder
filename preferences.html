@@ -59,7 +59,8 @@
         margin-top: 3px;
       }
       input[type="text"],
-      input[type="number"] {
+      input[type="number"],
+      select {
         width: 100%;
         box-sizing: border-box;
         padding: 5px 8px;
@@ -70,8 +71,13 @@
         border-radius: 6px;
         outline: none;
       }
+      select {
+        width: auto;
+        min-width: 200px;
+      }
       input[type="text"]:focus,
-      input[type="number"]:focus {
+      input[type="number"]:focus,
+      select:focus {
         border-color: var(--accent);
         box-shadow: 0 0 0 3px rgba(10, 132, 255, 0.22);
       }
@@ -108,39 +114,60 @@
     </style>
   </head>
   <body>
-    <h2>保存</h2>
+    <h2 data-i18n="sec.general">通用</h2>
 
     <div class="row">
-      <label class="title" for="outputDir">保存目录</label>
-      <input id="outputDir" type="text" placeholder="留空则使用 ~/Movies/IINA Recordings" />
-      <p class="help">
+      <label class="title" for="language" data-i18n="lang.title">界面语言</label>
+      <select id="language">
+        <option value="auto" data-i18n="lang.auto">自动（跟随系统）</option>
+        <option value="zh-Hans" data-i18n="lang.zh">简体中文</option>
+        <option value="en" data-i18n="lang.en">English</option>
+      </select>
+      <p class="help" data-i18n="lang.help">
+        只影响插件的菜单、OSD 提示和这个设置页。改完立刻生效，菜单会在两秒内跟着变。
+      </p>
+    </div>
+
+    <h2 data-i18n="sec.save">保存</h2>
+
+    <div class="row">
+      <label class="title" for="outputDir" data-i18n="out.title">保存目录</label>
+      <input
+        id="outputDir"
+        type="text"
+        data-i18n-placeholder="out.ph"
+        placeholder="留空则使用 ~/Movies/IINA Recordings"
+      />
+      <p class="help" data-i18n-html="out.help">
         支持 <code>~</code> 开头的路径。目录不存在会自动创建；不可写时会回退到插件的
-        <code>@data</code> 目录。也可以从「插件 › 直播录制 › 选择录制保存目录…」用系统面板选择。
+        <code>@data</code> 目录。也可以从「插件 › 录制选项 › 选择保存目录…」用系统面板选择。
       </p>
     </div>
 
     <div class="row">
-      <label class="title" for="filenameTemplate">文件名模板</label>
+      <label class="title" for="filenameTemplate" data-i18n="name.title">文件名模板</label>
       <input id="filenameTemplate" type="text" placeholder="{title}_{date}-{time}" />
-      <p class="help">
+      <p class="help" data-i18n-html="name.help">
         可用变量：<code>{title}</code> 标题 · <code>{date}</code> 日期 ·
         <code>{time}</code> 时间 · <code>{host}</code> 域名。非法字符会被自动替换。
       </p>
     </div>
 
-    <h2>录制行为</h2>
+    <h2 data-i18n="sec.behaviour">录制行为</h2>
 
     <div class="row">
-      <label class="title" for="defaultDuration">默认录制时长（分钟）</label>
+      <label class="title" for="defaultDuration" data-i18n="dur.title">默认录制时长（分钟）</label>
       <input id="defaultDuration" type="number" min="0" step="1" />
-      <p class="help">0 表示不限时。录制过程中也可以从菜单临时指定 30 / 60 / 120 分钟。</p>
+      <p class="help" data-i18n="dur.help">
+        0 表示不限时。录制过程中也可以从菜单临时指定 30 / 60 / 120 分钟。
+      </p>
     </div>
 
     <div class="check">
       <input id="showIndicator" type="checkbox" />
       <label for="showIndicator">
-        录制时显示悬浮指示层
-        <span class="help" style="display: block"
+        <span data-i18n="ind.title">录制时显示悬浮指示层</span>
+        <span class="help" style="display: block" data-i18n="ind.help"
           >画面右上角显示「● REC 00:12:34 · 128 MB」小胶囊，只在录制中出现。它画在视频之上，不会进入录制文件——stream-record 写的是源流数据包，不是渲染画面。</span
         >
       </label>
@@ -149,8 +176,8 @@
     <div class="check">
       <input id="stopOnPause" type="checkbox" />
       <label for="stopOnPause">
-        暂停播放时自动停止录制
-        <span class="help" style="display: block"
+        <span data-i18n="pause.title">暂停播放时自动停止录制</span>
+        <span class="help" style="display: block" data-i18n="pause.help"
           >直播暂停后 mpv 不再读取数据，录制器写不出任何东西，继续挂着只会让已录时长虚增。开启后暂停 3 秒自动收尾保存；3 秒内继续播放会取消。</span
         >
       </label>
@@ -159,8 +186,8 @@
     <div class="check">
       <input id="autoResume" type="checkbox" />
       <label for="autoResume">
-        断流时自动续录新分段
-        <span class="help" style="display: block"
+        <span data-i18n="resume.title">断流时自动续录新分段</span>
+        <span class="help" style="display: block" data-i18n="resume.help"
           >mpv 在直播流出现新轨道或长时间无数据时会自行停止写入，开启后会自动开一个新文件接上，避免整段丢失。</span
         >
       </label>
@@ -169,20 +196,20 @@
     <div class="check">
       <input id="autoStart" type="checkbox" />
       <label for="autoStart">
-        打开直播流时自动开始录制
-        <span class="help" style="display: block"
+        <span data-i18n="auto.title">打开直播流时自动开始录制</span>
+        <span class="help" style="display: block" data-i18n="auto.help"
           >仅对网络资源且时长未知（判定为直播）的地址生效。</span
         >
       </label>
     </div>
 
-    <h2>录制结束</h2>
+    <h2 data-i18n="sec.after">录制结束</h2>
 
     <div class="check">
       <input id="remuxToMp4" type="checkbox" />
       <label for="remuxToMp4">
-        结束后转封装为 MP4
-        <span class="help" style="display: block"
+        <span data-i18n="remux.title">结束后转封装为 MP4</span>
+        <span class="help" style="display: block" data-i18n-html="remux.help"
           >调用 ffmpeg 做 <code>-c copy</code> 无损转封装，成功后直接删除原文件（不进废纸篓）。没有 ffmpeg 时自动跳过。</span
         >
       </label>
@@ -190,22 +217,154 @@
 
     <div class="check">
       <input id="revealInFinder" type="checkbox" />
-      <label for="revealInFinder">结束后在 Finder 中显示文件</label>
+      <label for="revealInFinder">
+        <span data-i18n="reveal.title">结束后在 Finder 中显示文件</span>
+      </label>
     </div>
 
     <div class="row">
-      <label class="title" for="ffmpegPath">ffmpeg 路径</label>
-      <input id="ffmpegPath" type="text" placeholder="留空则自动在 PATH 与 Homebrew 目录中查找" />
+      <label class="title" for="ffmpegPath" data-i18n="ffmpeg.title">ffmpeg 路径</label>
+      <input
+        id="ffmpegPath"
+        type="text"
+        data-i18n-placeholder="ffmpeg.ph"
+        placeholder="留空则自动在 PATH 与 Homebrew 目录中查找"
+      />
     </div>
 
-    <h2>快捷键</h2>
-    <p class="help" style="margin-top: 0">
-      开始 / 停止录制：<code>⌃⇧R</code>（Ctrl+Shift+R）。全部功能在菜单栏「插件 › 直播录制」下。
+    <h2 data-i18n="sec.keys">快捷键</h2>
+    <p class="help" style="margin-top: 0" data-i18n-html="keys.help">
+      开始 / 停止录制：<code>⌃⇧R</code>（Ctrl+Shift+R）。全部功能在菜单栏「插件 › Live Recorder」下。
     </p>
 
     <script>
       (function () {
         var prefs = window.iina && window.iina.preferences;
+
+        /* The preferences page is its own JS context — it cannot import main.js, so the
+         * strings live here too. tests/simulate.js checks that both copies define the same
+         * keys, which is what keeps them from drifting. */
+        var I18N = {
+          "zh-Hans": {
+            "sec.general": "通用",
+            "lang.title": "界面语言",
+            "lang.auto": "自动（跟随系统）",
+            "lang.zh": "简体中文",
+            "lang.en": "English",
+            "lang.help": "只影响插件的菜单、OSD 提示和这个设置页。改完立刻生效，菜单会在两秒内跟着变。",
+            "sec.save": "保存",
+            "out.title": "保存目录",
+            "out.ph": "留空则使用 ~/Movies/IINA Recordings",
+            "out.help":
+              '支持 <code>~</code> 开头的路径。目录不存在会自动创建；不可写时会回退到插件的 <code>@data</code> 目录。也可以从「插件 › 录制选项 › 选择保存目录…」用系统面板选择。',
+            "name.title": "文件名模板",
+            "name.help":
+              "可用变量：<code>{title}</code> 标题 · <code>{date}</code> 日期 · <code>{time}</code> 时间 · <code>{host}</code> 域名。非法字符会被自动替换。",
+            "sec.behaviour": "录制行为",
+            "dur.title": "默认录制时长（分钟）",
+            "dur.help": "0 表示不限时。录制过程中也可以从菜单临时指定 30 / 60 / 120 分钟。",
+            "ind.title": "录制时显示悬浮指示层",
+            "ind.help":
+              "画面右上角显示「● REC 00:12:34 · 128 MB」小胶囊，只在录制中出现。它画在视频之上，不会进入录制文件——stream-record 写的是源流数据包，不是渲染画面。",
+            "pause.title": "暂停播放时自动停止录制",
+            "pause.help":
+              "直播暂停后 mpv 不再读取数据，录制器写不出任何东西，继续挂着只会让已录时长虚增。开启后暂停 3 秒自动收尾保存；3 秒内继续播放会取消。",
+            "resume.title": "断流时自动续录新分段",
+            "resume.help":
+              "mpv 在直播流出现新轨道或长时间无数据时会自行停止写入，开启后会自动开一个新文件接上，避免整段丢失。",
+            "auto.title": "打开直播流时自动开始录制",
+            "auto.help": "仅对网络资源且时长未知（判定为直播）的地址生效。",
+            "sec.after": "录制结束",
+            "remux.title": "结束后转封装为 MP4",
+            "remux.help":
+              "调用 ffmpeg 做 <code>-c copy</code> 无损转封装，成功后直接删除原文件（不进废纸篓）。没有 ffmpeg 时自动跳过。",
+            "reveal.title": "结束后在 Finder 中显示文件",
+            "ffmpeg.title": "ffmpeg 路径",
+            "ffmpeg.ph": "留空则自动在 PATH 与 Homebrew 目录中查找",
+            "sec.keys": "快捷键",
+            "keys.help":
+              '开始 / 停止录制：<code>⌃⇧R</code>（Ctrl+Shift+R）。全部功能在菜单栏「插件 › Live Recorder」下。',
+          },
+          en: {
+            "sec.general": "General",
+            "lang.title": "Language",
+            "lang.auto": "Automatic (follow system)",
+            "lang.zh": "简体中文",
+            "lang.en": "English",
+            "lang.help":
+              "Affects this page, the plugin menu and its OSD messages. Takes effect immediately; the menu follows within two seconds.",
+            "sec.save": "Saving",
+            "out.title": "Output folder",
+            "out.ph": "Empty means ~/Movies/IINA Recordings",
+            "out.help":
+              'Paths starting with <code>~</code> work. The folder is created if missing; if it is not writable the plugin falls back to its <code>@data</code> folder. You can also pick one from "Plugins › Recording Options › Choose Output Folder…".',
+            "name.title": "Filename template",
+            "name.help":
+              "Variables: <code>{title}</code> title · <code>{date}</code> date · <code>{time}</code> time · <code>{host}</code> host. Illegal characters are replaced.",
+            "sec.behaviour": "Recording",
+            "dur.title": "Default duration (minutes)",
+            "dur.help": "0 means no limit. You can also pick 30 / 60 / 120 minutes from the menu while recording.",
+            "ind.title": "Show the floating indicator while recording",
+            "ind.help":
+              'A small "● REC 00:12:34 · 128 MB" pill in the top-right corner, only while recording. It is drawn above the video and never lands in the file — stream-record writes source packets, not rendered frames.',
+            "pause.title": "Stop recording when playback is paused",
+            "pause.help":
+              "Once a live stream is paused mpv stops reading, so the recorder writes nothing and the elapsed time only drifts. With this on, pausing for 3 seconds finishes the file; resuming within 3 seconds cancels it.",
+            "resume.title": "Start a new segment when the stream breaks",
+            "resume.help":
+              "mpv stops writing by itself when a new stream appears or data stalls. With this on the plugin opens a new file so the rest of the session is not lost.",
+            "auto.title": "Start recording automatically for live streams",
+            "auto.help": "Only applies to network resources with unknown duration (i.e. judged to be live).",
+            "sec.after": "After recording",
+            "remux.title": "Remux to MP4 when finished",
+            "remux.help":
+              "Runs ffmpeg with <code>-c copy</code> (lossless), then deletes the original file outright (not to the Trash). Skipped when ffmpeg is missing.",
+            "reveal.title": "Reveal the file in Finder when finished",
+            "ffmpeg.title": "ffmpeg path",
+            "ffmpeg.ph": "Empty means search PATH and the Homebrew folders",
+            "sec.keys": "Keyboard",
+            "keys.help":
+              'Start / stop recording: <code>⌃⇧R</code> (Ctrl+Shift+R). Everything else lives under "Plugins › Live Recorder".',
+          },
+        };
+
+        var FALLBACK = "en";
+
+        function detectLocale() {
+          try {
+            var tag = String(Intl.DateTimeFormat().resolvedOptions().locale || "");
+            if (/^zh\b|^zh-/i.test(tag)) return "zh-Hans";
+            if (/^en\b|^en-/i.test(tag)) return "en";
+          } catch (e) {
+            /* no Intl */
+          }
+          return FALLBACK;
+        }
+
+        var lang = FALLBACK;
+
+        function t(key) {
+          var dict = I18N[lang] || I18N[FALLBACK];
+          var s = dict[key];
+          if (s === undefined) s = I18N[FALLBACK][key];
+          return s === undefined ? key : s;
+        }
+
+        function applyI18n() {
+          document.documentElement.setAttribute("lang", lang);
+          var nodes = document.querySelectorAll("[data-i18n]");
+          for (var i = 0; i < nodes.length; i++) {
+            nodes[i].textContent = t(nodes[i].getAttribute("data-i18n"));
+          }
+          nodes = document.querySelectorAll("[data-i18n-html]");
+          for (var j = 0; j < nodes.length; j++) {
+            nodes[j].innerHTML = t(nodes[j].getAttribute("data-i18n-html"));
+          }
+          nodes = document.querySelectorAll("[data-i18n-placeholder]");
+          for (var k = 0; k < nodes.length; k++) {
+            nodes[k].placeholder = t(nodes[k].getAttribute("data-i18n-placeholder"));
+          }
+        }
 
         function readPref(key, fallback, apply) {
           if (!prefs) {
@@ -235,6 +394,11 @@
           if (!prefs) return;
           try {
             prefs.set(key, value);
+          } catch (e) {
+            /* ignore */
+          }
+          try {
+            prefs.sync();
           } catch (e) {
             /* ignore */
           }
@@ -279,6 +443,23 @@
           });
         }
 
+        // Language first: everything else renders in whatever it resolves to.
+        var langSelect = document.getElementById("language");
+        readPref("language", "auto", function (v) {
+          var want = String(v || "auto");
+          lang = want === "auto" ? detectLocale() : want;
+          if (!I18N[lang]) lang = FALLBACK;
+          langSelect.value = want;
+          applyI18n();
+        });
+        langSelect.addEventListener("change", function () {
+          var want = langSelect.value;
+          writePref("language", want);
+          lang = want === "auto" ? detectLocale() : want;
+          if (!I18N[lang]) lang = FALLBACK;
+          applyI18n();
+        });
+
         bindText("outputDir", "outputDir", "", false);
         bindText("filenameTemplate", "filenameTemplate", "{title}_{date}-{time}", false);
         bindText("ffmpegPath", "ffmpegPath", "", false);
@@ -290,7 +471,6 @@
         bindCheck("autoStart", "autoStart", false);
         bindCheck("remuxToMp4", "remuxToMp4", false);
         bindCheck("revealInFinder", "revealInFinder", true);
-
       })();
     </script>
   </body>

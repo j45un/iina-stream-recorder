@@ -18,6 +18,7 @@
     "file-system"
   ],
   "preferenceDefaults": {
+    "language": "auto",
     "outputDir": "",
     "filenameTemplate": "{title}_{date}-{time}",
     "defaultDuration": 0,

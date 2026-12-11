@@ -16,6 +16,7 @@
 | 状态查询 | 菜单「录制状态」显示已录时长、当前文件大小、文件名 |
 | 可选转封装 | 结束后调 ffmpeg `-c copy` 转 MP4（经 MPEG-TS 重建参数集，保证 macOS 能预览），成功后直接删除原文件 |
 | 自动录制 | 打开判定为直播的网络地址时自动开录（默认关） |
+| 多语言 | 菜单、OSD、设置页支持简体中文 / English，默认跟随系统，可在设置页切换 |
 
 插件在 IINA 的「插件」菜单里只占 **4 个一级项**：`开始录制直播` / `定时停止` / `录制状态` / `录制选项`，中间没有分隔符。IINA 对每个插件只渲染前 5 个一级项，多出来的会被塞进一个 `More…` 子菜单——那样看上去就像被拆成了好几个插件。保存目录、打开文件夹、悬浮层自检都收在 `录制选项` 里。
 
@@ -337,6 +338,25 @@ gh release create v1.0.0 build/LiveRecorder-1.0.0.iinaplgz \
 - [ ] release 里挂的是 `.iinaplgz`，不是 zip
 - [ ] `main` 和 `master` 都推了
 - [ ] 找台干净机器，用 `owner/repo` 走一遍 IINA 的安装流程
+
+## 多语言
+
+IINA 1.4.x **没有**给插件提供 locale API（`iina.core` 里没有 `locale`），`Info.json` 的 `localized` 也不被读取——`MenuController` 打印的是 `plugin.name` 原文，所以菜单分组标题始终是英文的 `Live Recorder`。语言只能由插件自己处理：
+
+```js
+// 系统语言：JavaScriptCore 自带 ICU
+Intl.DateTimeFormat().resolvedOptions().locale   // → "zh-Hans-CN" / "en-US"
+
+// 用户覆盖：偏好 language = auto | zh-Hans | en
+```
+
+实现要点：
+
+- `main.js` 和 `preferences.html` 各自持有一份 `I18N` 表——设置页是独立的 JS 上下文，没法 `import` 主文件，而 `file://` 下的 `fetch` 又被 CORS 挡着，所以只能各存一份
+- 两份表由测试守护：`node tests/simulate.js` 会解析两个文件里的字典，断言中英 key 完全对齐、`t("…")` 与 `data-i18n*` 引用的 key 都有定义
+- 占位符用位置参数：`t("o.started", name)` → `开始录制：xxx` / `Recording: xxx`
+- 切换语言后菜单要重建，所以 `menuSignatureNow()` 把 locale 也算进签名，并有一个 2 秒轮询——IINA 的偏好没有变更事件，只能轮询
+- 悬浮层的 `REC` 不翻译：这是录像的通用标记，中英文都不别扭
 
 ## 开发
 

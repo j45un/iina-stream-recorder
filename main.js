@@ -153,6 +153,195 @@ function basename(p) {
   return i >= 0 ? String(p).slice(i + 1) : String(p || "");
 }
 
+/* ------------------------------------------------------------------ *
+ * Localization
+ *
+ * IINA 1.4.x has no locale API for plugins (no `iina.core.locale`, and Info.json's
+ * `localized` is ignored by MenuController — it prints `plugin.name` verbatim). So the
+ * language is detected here with Intl (JavaScriptCore ships ICU) and can be overridden by
+ * the `language` preference: auto / zh-Hans / en.
+ *
+ * The preferences page is a separate JS context and cannot import this file, so it keeps
+ * its own copy of the table. tests/simulate.js checks that every key used by t() exists in
+ * both locales, which is what keeps the two copies from drifting apart.
+ * ------------------------------------------------------------------ */
+
+const FALLBACK_LOCALE = "en";
+
+const I18N = {
+  "zh-Hans": {
+    "m.start": "开始录制直播",
+    "m.stop": "停止录制并保存",
+    "m.duration": "定时停止",
+    "m.durNone": "不限时",
+    "m.durMin": "{0} 分钟",
+    "m.durHour": "{0} 小时",
+    "m.status": "录制状态",
+    "m.options": "录制选项",
+    "m.chooseDir": "选择保存目录…",
+    "m.openDir": "打开录制文件夹",
+    "m.selfTest": "悬浮层自检",
+
+    "o.dirFallback": "无法写入 {0}，本次改存到 {1}",
+    "o.savingPrev": "正在保存上一段录制，请稍候再开始",
+    "o.nothingPlaying": "没有正在播放的内容",
+    "o.noDir": "找不到可写的录制目录。请在插件偏好里设置一个保存位置。",
+    "o.startFailed": "录制启动失败：无法设置录制路径",
+    "o.started": "开始录制：{0}",
+    "o.timeLimit": "已到定时时长，正在停止录制",
+    "o.pauseNotLive": "播放已暂停，录制会随之暂停（mpv 只在读取数据时写入）",
+    "o.pauseStopping": "已暂停，3 秒后自动停止并保存（继续播放可取消）",
+    "o.pauseResumed": "已继续播放，录制继续",
+    "o.noData": "录制未产生数据：该流可能不支持直接录制",
+    "o.segment": "录制中断，已开始新分段：{0}",
+    "o.emptyStop": "录制没有写出任何数据，已停止。请检查保存目录权限或换一个容器格式。",
+    "o.noFfmpeg": "未找到 ffmpeg，已保留原始文件",
+    "o.remuxing": "正在转封装为 MP4…",
+    "o.remuxFailed": "转封装失败，已保留原始文件",
+    "o.remuxTooSmall": "转封装结果异常偏小，已保留原始文件",
+    "o.remuxed": "已转封装为 MP4：{0}",
+    "o.durCancelled": "已取消定时停止",
+    "o.durSet": "将在 {0} 分钟后自动停止录制",
+    "o.durPrefNone": "录制时长：不限",
+    "o.durPref": "录制时长：{0} 分钟",
+    "o.notRecording": "当前没有在录制",
+    "o.status": "录制中 {0} · {1} · {2}",
+    "o.dirSet": "保存目录：{0}",
+    "o.dirOpenFailed": "打不开目录：{0}",
+    "o.overlayUnavailable": "悬浮指示层不可用，请重启 IINA 后重试（录制不受影响）",
+    "o.overlayHidden": "悬浮指示层可能未显示（录制不受影响）",
+    "o.selfTest": "悬浮层自检：{0}",
+
+    "st.api": "API {0}",
+    "st.ok": "可用",
+    "st.missing": "缺失",
+    "st.switch": "开关 {0}",
+    "st.on": "开",
+    "st.off": "关",
+    "st.loadFile": "loadFile {0}",
+    "st.called": "已调用",
+    "st.notCalled": "未调用",
+    "st.loadEvent": "加载事件 {0}",
+    "st.yes": "有",
+    "st.no": "无",
+    "st.page": "页面 {0}",
+    "st.loaded": "已加载",
+    "st.noResponse": "无响应",
+    "st.message": "消息 {0}",
+    "st.passing": "通",
+    "st.notPassing": "未通",
+    "st.paints": "show 次数 {0}",
+    "st.sep": "，",
+  },
+
+  en: {
+    "m.start": "Start Recording",
+    "m.stop": "Stop and Save",
+    "m.duration": "Auto-Stop",
+    "m.durNone": "No limit",
+    "m.durMin": "{0} min",
+    "m.durHour": "{0} h",
+    "m.status": "Recording Status",
+    "m.options": "Recording Options",
+    "m.chooseDir": "Choose Output Folder…",
+    "m.openDir": "Open Recordings Folder",
+    "m.selfTest": "Indicator Self-Test",
+
+    "o.dirFallback": "Cannot write to {0}; saving to {1} instead",
+    "o.savingPrev": "Still saving the previous segment — try again in a moment",
+    "o.nothingPlaying": "Nothing is playing",
+    "o.noDir": "No writable folder for recordings. Set one in the plugin preferences.",
+    "o.startFailed": "Could not start recording: unable to set the output path",
+    "o.started": "Recording: {0}",
+    "o.timeLimit": "Time limit reached — stopping",
+    "o.pauseNotLive": "Paused — recording pauses too (mpv only writes while reading)",
+    "o.pauseStopping": "Paused — stopping and saving in 3s (resume to cancel)",
+    "o.pauseResumed": "Resumed — still recording",
+    "o.noData": "No data written: this stream may not support direct recording",
+    "o.segment": "Recording interrupted — new segment: {0}",
+    "o.emptyStop": "Stopped: nothing was written. Check the folder permissions or try another container.",
+    "o.noFfmpeg": "ffmpeg not found — original file kept",
+    "o.remuxing": "Remuxing to MP4…",
+    "o.remuxFailed": "Remux failed — original file kept",
+    "o.remuxTooSmall": "Remux output looked truncated — original file kept",
+    "o.remuxed": "Remuxed to MP4: {0}",
+    "o.durCancelled": "Auto-stop cancelled",
+    "o.durSet": "Will stop recording in {0} min",
+    "o.durPrefNone": "Duration: no limit",
+    "o.durPref": "Duration: {0} min",
+    "o.notRecording": "Not recording right now",
+    "o.status": "Recording {0} · {1} · {2}",
+    "o.dirSet": "Output folder: {0}",
+    "o.dirOpenFailed": "Cannot open {0}",
+    "o.overlayUnavailable": "Indicator unavailable — restart IINA and retry (recording is unaffected)",
+    "o.overlayHidden": "Indicator may not be visible (recording is unaffected)",
+    "o.selfTest": "Indicator self-test: {0}",
+
+    "st.api": "API {0}",
+    "st.ok": "ok",
+    "st.missing": "missing",
+    "st.switch": "toggle {0}",
+    "st.on": "on",
+    "st.off": "off",
+    "st.loadFile": "loadFile {0}",
+    "st.called": "called",
+    "st.notCalled": "not called",
+    "st.loadEvent": "load event {0}",
+    "st.yes": "yes",
+    "st.no": "no",
+    "st.page": "page {0}",
+    "st.loaded": "loaded",
+    "st.noResponse": "no response",
+    "st.message": "messages {0}",
+    "st.passing": "ok",
+    "st.notPassing": "blocked",
+    "st.paints": "show calls {0}",
+    "st.sep": ", ",
+  },
+};
+
+let localeCache = { key: null, at: 0 };
+
+function detectLocale() {
+  try {
+    const tag = String(Intl.DateTimeFormat().resolvedOptions().locale || "");
+    if (/^zh\b|^zh-/i.test(tag)) return "zh-Hans";
+    if (/^en\b|^en-/i.test(tag)) return "en";
+  } catch (e) {
+    /* no Intl — fall through */
+  }
+  return FALLBACK_LOCALE;
+}
+
+function currentLocale() {
+  let want = "auto";
+  try {
+    want = String(pref("language", "auto") || "auto");
+  } catch (e) {
+    want = "auto";
+  }
+  // Cache for a second so menu rebuilds and per-tick OSDs do not re-read the plist.
+  const now = Date.now();
+  if (localeCache.key === want && now - localeCache.at < 1000) return localeCache.value;
+  const resolved = want === "auto" || !want ? detectLocale() : want;
+  const value = I18N[resolved] ? resolved : FALLBACK_LOCALE;
+  localeCache = { key: want, at: now, value: value };
+  return value;
+}
+
+// Placeholders are positional: t("o.started", name) → "开始录制：name".
+function t(key) {
+  const args = Array.prototype.slice.call(arguments, 1);
+  const dict = I18N[currentLocale()] || I18N[FALLBACK_LOCALE];
+  let s = dict[key];
+  if (s === undefined) s = I18N[FALLBACK_LOCALE][key];
+  if (s === undefined) return key;
+  return String(s).replace(/\{(\d+)\}/g, function (m, i) {
+    const v = args[Number(i)];
+    return v === undefined ? m : String(v);
+  });
+}
+
 function sanitize(s, max) {
   const cleaned = String(s || "")
     .replace(/[\u0000-\u001f\u007f]/g, "")
@@ -338,7 +527,7 @@ async function resolveOutputDir() {
       if (!file.exists(dir)) await ensureDir(dir);
       if (file.exists(dir) && (await isWritable(dir))) {
         if (wanted && dir !== wanted) {
-          osd("无法写入 " + wanted + "，本次改存到 " + dir);
+          osd(t("o.dirFallback", wanted, dir));
         }
         return dir;
       }
@@ -450,7 +639,7 @@ function requestOverlay() {
     dbg("loadFile(overlay.html) issued");
   } catch (e) {
     dbg("loadFile threw: " + e);
-    overlayUnavailable("悬浮指示层不可用，请重启 IINA 后重试（录制不受影响）");
+    overlayUnavailable(t("o.overlayUnavailable"));
     return false;
   }
   state.overlayRequested = true;
@@ -554,7 +743,7 @@ function showOverlay() {
       stopOverlayRetry();
       if (!state.overlayLoaded) {
         dbg("retry window expired without load event");
-        overlayUnavailable("悬浮指示层可能未显示（录制不受影响）");
+        overlayUnavailable(t("o.overlayHidden"));
       }
       return;
     }
@@ -634,26 +823,26 @@ function setRecordPath(p) {
 async function startRecording(reason) {
   if (state.active || state.starting) return;
   if (state.stopping) {
-    osd("正在保存上一段录制，请稍候再开始");
+    osd(t("o.savingPrev"));
     return;
   }
   state.starting = true;
   try {
     if (core.status.idle) {
-      osd("没有正在播放的内容");
+      osd(t("o.nothingPlaying"));
       return;
     }
 
     const dir = await resolveOutputDir();
     if (!dir) {
-      alert("找不到可写的录制目录。请在插件偏好里设置一个保存位置。");
+      alert(t("o.noDir"));
       return;
     }
     state.dir = dir;
 
     const path = uniquePath(dir, buildFilename(pickExtension()));
     if (!setRecordPath(path)) {
-      osd("录制启动失败：无法设置录制路径");
+      osd(t("o.startFailed"));
       return;
     }
 
@@ -685,7 +874,7 @@ async function startRecording(reason) {
     showOverlay();
     startTicker();
 
-    osd("开始录制：" + basename(path));
+    osd(t("o.started", basename(path)));
     log.log("recording to " + path + (reason ? " (" + reason + ")" : ""));
   } finally {
     state.starting = false;
@@ -697,7 +886,7 @@ function scheduleAutoStop(seconds) {
   state.durationLimit = seconds;
   state.autoStopTimer = setTimeout(function () {
     state.autoStopTimer = null;
-    osd("已到定时时长，正在停止录制");
+    osd(t("o.timeLimit"));
     stopRecording("time-limit");
   }, seconds * 1000);
 }
@@ -732,13 +921,13 @@ function handlePauseChanged() {
     if (!pref("stopOnPause", true) || !looksLive()) {
       if (!state.pauseWarned) {
         state.pauseWarned = true;
-        osd("播放已暂停，录制会随之暂停（mpv 只在读取数据时写入）");
+        osd(t("o.pauseNotLive"));
       }
       return;
     }
 
     clearPauseTimer();
-    osd("已暂停，3 秒后自动停止并保存（继续播放可取消）");
+    osd(t("o.pauseStopping"));
     state.pauseTimer = setTimeout(function () {
       state.pauseTimer = null;
       if (!state.active || !core.status.paused) return;
@@ -749,7 +938,7 @@ function handlePauseChanged() {
 
   if (state.pauseTimer) {
     clearPauseTimer();
-    osd("已继续播放，录制继续");
+    osd(t("o.pauseResumed"));
   }
   state.pauseWarned = false;
 }
@@ -798,7 +987,7 @@ async function stopRecording(reason, silent) {
 
   if (!largest || largestSize <= 0) {
     if (!silent) {
-      osd("录制未产生数据：该流可能不支持直接录制");
+      osd(t("o.noData"));
       log.error("no data written for " + (lastPath || "(unknown)") + " reason=" + reason);
     }
   } else {
@@ -841,7 +1030,7 @@ async function restartSegment() {
   state.displaySize = 0;
   state.lastGrowthAt = Date.now();
 
-  osd("录制中断，已开始新分段：" + basename(path));
+  osd(t("o.segment", basename(path)));
   log.warn("restarted recording into " + path);
 }
 
@@ -873,7 +1062,7 @@ async function watchdogTick() {
   const segmentAge = (Date.now() - state.segmentStartedAt) / 1000;
   if (state.lastSize === 0 && segmentAge > FIRST_DATA_TIMEOUT) {
     log.error("no data after " + Math.round(segmentAge) + "s, aborting");
-    osd("录制没有写出任何数据，已停止。请检查保存目录权限或换一个容器格式。");
+    osd(t("o.emptyStop"));
     await stopRecording("no-data", true);
     return;
   }
@@ -989,7 +1178,7 @@ async function remux(src) {
   if (/\.mp4$/i.test(src)) return;
   const ff = resolveFfmpeg();
   if (!ff) {
-    osd("未找到 ffmpeg，已保留原始文件");
+    osd(t("o.noFfmpeg"));
     return;
   }
   const out = src.replace(/\.[^.\/]+$/, "") + ".mp4";
@@ -1007,7 +1196,7 @@ async function remux(src) {
   const dir = slash >= 0 ? src.slice(0, slash) : ".";
   const tmp = dir + "/.live-recorder-remux.ts";
 
-  osd("正在转封装为 MP4…");
+  osd(t("o.remuxing"));
   try {
     // Pass 1 — MPEG-TS. mpv's recorder writes a bogus `avcC`: a placeholder SPS that
     // claims H.264 Level 1.0 while the stream is really 720x1280 Level 3.1. ffmpeg and
@@ -1023,7 +1212,7 @@ async function remux(src) {
 
     const r1 = await utils.exec(ff, pass1);
     if (r1.status !== 0) {
-      osd("转封装失败，已保留原始文件");
+      osd(t("o.remuxFailed"));
       log.error("ffmpeg pass1 failed: " + (r1.stderr || r1.status));
       await removeFile(tmp);
       return;
@@ -1042,7 +1231,7 @@ async function remux(src) {
 
     const size = file.exists(out) ? await getFileSize(out) : -1;
     if (r2.status !== 0 || size <= 0) {
-      osd("转封装失败，已保留原始文件");
+      osd(t("o.remuxFailed"));
       log.error("ffmpeg pass2 failed: " + (r2.stderr || r2.status));
       return;
     }
@@ -1052,7 +1241,7 @@ async function remux(src) {
     // source, so 5% is nowhere near any legitimate result.
     const srcSize = await getFileSize(src);
     if (srcSize > 0 && size < srcSize * 0.05) {
-      osd("转封装结果异常偏小，已保留原始文件");
+      osd(t("o.remuxTooSmall"));
       log.error("remux output too small: " + size + " vs " + srcSize);
       return;
     }
@@ -1062,10 +1251,10 @@ async function remux(src) {
     // Only reached once pass 2 exited cleanly and the MP4 passed the size check.
     await removeFile(src);
     if (file.exists(src)) log.warn("原文件删除失败，仍保留：" + src);
-    osd("已转封装为 MP4：" + basename(out));
+    osd(t("o.remuxed", basename(out)));
   } catch (e) {
     await removeFile(tmp);
-    osd("转封装失败，已保留原始文件");
+    osd(t("o.remuxFailed"));
     log.error("ffmpeg exec error: " + e);
   }
 }
@@ -1122,7 +1311,7 @@ function menuSignatureNow() {
   } catch (e) {
     minutes = 0;
   }
-  return (state.active ? "rec" : "idle") + "|" + minutes;
+  return (state.active ? "rec" : "idle") + "|" + minutes + "|" + currentLocale();
 }
 
 // Deferred by a tick: rebuilding inside a menu item's own action handler would pull the
@@ -1160,14 +1349,14 @@ function setDuration(minutes) {
     if (minutes === 0) {
       clearAutoStop();
       state.durationLimit = 0;
-      osd("已取消定时停止");
+      osd(t("o.durCancelled"));
     } else {
       scheduleAutoStop(minutes * 60);
-      osd("将在 " + minutes + " 分钟后自动停止录制");
+      osd(t("o.durSet", minutes));
     }
   } else {
     state.durationLimit = minutes * 60;
-    osd(minutes === 0 ? "录制时长：不限" : "录制时长：" + minutes + " 分钟");
+    osd(minutes === 0 ? t("o.durPrefNone") : t("o.durPref", minutes));
   }
   rebuildMenu();
 }
@@ -1188,7 +1377,7 @@ function buildMenuItems() {
   // — one contiguous block, otherwise the group reads like several different plugins.
   menu.addItem(
     menu.item(
-      state.active ? "停止录制并保存" : "开始录制直播",
+      state.active ? t("m.stop") : t("m.start"),
       function () {
         if (state.active) stopRecording("user");
         else startRecording("user");
@@ -1197,12 +1386,12 @@ function buildMenuItems() {
     )
   );
 
-  const durationMenu = menu.item("定时停止");
+  const durationMenu = menu.item(t("m.duration"));
   [
-    { minutes: 0, label: "不限时" },
-    { minutes: 30, label: "30 分钟" },
-    { minutes: 60, label: "1 小时" },
-    { minutes: 120, label: "2 小时" },
+    { minutes: 0, label: t("m.durNone") },
+    { minutes: 30, label: t("m.durMin", 30) },
+    { minutes: 60, label: t("m.durHour", 1) },
+    { minutes: 120, label: t("m.durHour", 2) },
   ].forEach(function (opt) {
     durationMenu.addSubMenuItem(
       menu.item(
@@ -1217,31 +1406,24 @@ function buildMenuItems() {
   menu.addItem(durationMenu);
 
   menu.addItem(
-    menu.item("录制状态", function () {
+    menu.item(t("m.status"), function () {
       if (!state.active) {
-        osd("当前没有在录制");
+        osd(t("o.notRecording"));
         return;
       }
       const path = state.path;
       const elapsed = (Date.now() - state.sessionStartedAt) / 1000;
       getFileSize(path).then(function (size) {
-        osd(
-          "录制中 " +
-            formatDuration(elapsed) +
-            " · " +
-            formatBytes(size > 0 ? size : 0) +
-            " · " +
-            basename(path)
-        );
+        osd(t("o.status", formatDuration(elapsed), formatBytes(size > 0 ? size : 0), basename(path)));
       });
     })
   );
 
   // Everything used occasionally lives in one submenu so the top level stays at four
   // items — that is what keeps the whole plugin inside a single visual group.
-  const optionsMenu = menu.item("录制选项");
+  const optionsMenu = menu.item(t("m.options"));
   optionsMenu.addSubMenuItem(
-    menu.item("选择保存目录…", function () {
+    menu.item(t("m.chooseDir"), function () {
       let dir = "";
       try {
         dir = utils.chooseFile("选择录制保存目录", { chooseDir: true });
@@ -1255,18 +1437,18 @@ function buildMenuItems() {
         } catch (e) {
           /* ignore */
         }
-        osd("保存目录：" + dir);
+        osd(t("o.dirSet", dir));
       }
     })
   );
   optionsMenu.addSubMenuItem(
-    menu.item("打开录制文件夹", function () {
+    menu.item(t("m.openDir"), function () {
       const dir = state.dir || String(pref("outputDir", "") || "");
       const target = dir ? expand(dir) : expand("~/Movies/IINA Recordings");
       try {
         file.showInFinder(target);
       } catch (e) {
-        osd("打不开目录：" + target);
+        osd(t("o.dirOpenFailed", target));
       }
     })
   );
@@ -1274,18 +1456,18 @@ function buildMenuItems() {
   // the outside whether it loaded, whether it was shown, or whether messages get through.
   // This prints the whole chain in one line and reveals the log file.
   optionsMenu.addSubMenuItem(
-    menu.item("悬浮层自检", function () {
+    menu.item(t("m.selfTest"), function () {
       const parts = [
-        "API " + (overlaySupported() ? "可用" : "缺失"),
-        "开关 " + (indicatorEnabled() ? "开" : "关"),
-        "loadFile " + (state.overlayRequested ? "已调用" : "未调用"),
-        "加载事件 " + (state.overlayLoaded ? "有" : "无"),
-        "页面 " + (state.overlayPageSeen ? "已加载" : "无响应"),
-        "消息 " + (state.overlayAck ? "通" : "未通"),
-        "show 次数 " + state.overlayPaints,
+        t("st.api", overlaySupported() ? t("st.ok") : t("st.missing")),
+        t("st.switch", indicatorEnabled() ? t("st.on") : t("st.off")),
+        t("st.loadFile", state.overlayRequested ? t("st.called") : t("st.notCalled")),
+        t("st.loadEvent", state.overlayLoaded ? t("st.yes") : t("st.no")),
+        t("st.page", state.overlayPageSeen ? t("st.loaded") : t("st.noResponse")),
+        t("st.message", state.overlayAck ? t("st.passing") : t("st.notPassing")),
+        t("st.paints", state.overlayPaints),
       ];
       dbg("self-test: " + parts.join(" | "));
-      osd("悬浮层自检：" + parts.join("，"));
+      osd(t("o.selfTest", parts.join(t("st.sep"))));
       if (!state.overlayWantVisible) {
         showOverlay();
         // Not recording — drop the badge again so a test run does not leave a fake REC.
@@ -1350,6 +1532,16 @@ setTimeout(function () {
 }, 1000);
 registerEvents();
 log.log("Live Recorder loaded");
+
+// The language preference has no change event, so poll it: switching language in the
+// preferences page should relabel the menu without restarting IINA.
+let lastLocale = currentLocale();
+setInterval(function () {
+  const now = currentLocale();
+  if (now === lastLocale) return;
+  lastLocale = now;
+  rebuildMenu();
+}, 2000);
 // Reset the diagnostic trail per launch so it always describes the current run.
 debugLines = [];
 dbg(

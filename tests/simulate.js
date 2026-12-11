@@ -14,6 +14,8 @@ const handlers = {};
 const files = new Map();
 const dirs = new Set();
 const prefs = {
+  // 固定语言，避免测试结果随机器的系统语言变化
+  language: "zh-Hans",
   outputDir: "",
   filenameTemplate: "{title}_{date}-{time}",
   defaultDuration: 0,
@@ -310,6 +312,64 @@ function sleep(ms) {
 (async function run() {
   assert(menuItems.length >= 4, "菜单项已注册（" + menuItems.length + " 项）");
 
+  // ---- 多语言表完整性（两份字典各自自洽，且没有用到未定义的 key） ----
+  function extractDict(text, head, tail) {
+    const start = text.indexOf(head);
+    if (start < 0) return null;
+    const end = text.indexOf(tail, start);
+    if (end < 0) return null;
+    const literal = text.slice(start + head.length - 1, end).replace(/;\s*$/, "");
+    try {
+      return new Function("return " + literal)();
+    } catch (e) {
+      console.error("解析字典失败: " + e.message);
+      return null;
+    }
+  }
+
+  const mainDict = extractDict(source, "const I18N = {", "let localeCache");
+  assert(!!mainDict, "main.js 里能找到 I18N 表");
+  if (mainDict) {
+    const zh = Object.keys(mainDict["zh-Hans"] || {}).sort();
+    const en = Object.keys(mainDict.en || {}).sort();
+    assert(zh.length > 20, "中文文案齐全（" + zh.length + " 条）");
+    assert(
+      JSON.stringify(zh) === JSON.stringify(en),
+      "中英文 key 完全对齐（缺失：" +
+        JSON.stringify(zh.filter((k) => en.indexOf(k) < 0).concat(en.filter((k) => zh.indexOf(k) < 0))) +
+        "）"
+    );
+    const used = [];
+    const re = /\bt\("([a-z][\w.]*)"/g;
+    let m;
+    while ((m = re.exec(source))) used.push(m[1]);
+    const missing = used.filter((k) => (mainDict.en || {})[k] === undefined);
+    assert(missing.length === 0, "t() 用到的 key 都有定义（缺失：" + JSON.stringify(missing) + "）");
+  }
+
+  const prefHtml = fs.readFileSync(path.join(pluginDir, "preferences.html"), "utf8");
+  const prefDict = extractDict(prefHtml, "var I18N = {", "var FALLBACK");
+  assert(!!prefDict, "preferences.html 里能找到 I18N 表");
+  if (prefDict) {
+    const zh = Object.keys(prefDict["zh-Hans"] || {}).sort();
+    const en = Object.keys(prefDict.en || {}).sort();
+    assert(
+      JSON.stringify(zh) === JSON.stringify(en),
+      "设置页中英文 key 完全对齐（缺失：" +
+        JSON.stringify(zh.filter((k) => en.indexOf(k) < 0).concat(en.filter((k) => zh.indexOf(k) < 0))) +
+        "）"
+    );
+    const usedKeys = [];
+    const re = /data-i18n(?:-html|-placeholder)?="([^"]+)"/g;
+    let mm;
+    while ((mm = re.exec(prefHtml))) usedKeys.push(mm[1]);
+    const missing = usedKeys.filter((k) => (prefDict.en || {})[k] === undefined);
+    assert(
+      missing.length === 0,
+      "设置页引用的 key 都有定义（共 " + usedKeys.length + " 处，缺失：" + JSON.stringify(missing) + "）"
+    );
+  }
+
   const toggle = menuItems.find((i) => /录制直播/.test(i.title));
   assert(!!toggle, "找到「开始录制直播」菜单项");
   assert(toggle.keyBinding === "Ctrl+Shift+r", "快捷键为 Ctrl+Shift+r");
@@ -501,6 +561,19 @@ function sleep(ms) {
   assert(
     calls.some((c) => c[0] === "osd" && /已转封装为 MP4/.test(c[1])),
     "转封装成功有 OSD 提示"
+  );
+
+  // 语言切换：偏好改成 en 后，下一次菜单重建应整体变英文（菜单签名里带 locale）
+  prefs.language = "en";
+  if (handlers["iina.file-loaded"]) handlers["iina.file-loaded"]();
+  await sleep(150);
+  assert(
+    topLevel.indexOf("Start Recording") >= 0,
+    "切到 English 后菜单跟着变：" + JSON.stringify(topLevel)
+  );
+  assert(
+    topLevel.every((t) => !/[\u4e00-\u9fa5]/.test(t)),
+    "English 下菜单没有残留中文：" + JSON.stringify(topLevel)
   );
 
   console.log("\n全部断言完成" + (process.exitCode ? "（有失败）" : "，通过"));
