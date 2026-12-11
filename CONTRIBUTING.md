@@ -29,7 +29,7 @@ make undev    # 撤掉软链
 
 改完 JS 要**重启 IINA** 才生效（插件在启动时加载）。日志看「窗口 › 日志查看器」，子系统选 `player1 - Live Recorder`。
 
-## 三条不能破的约定
+## 四条不能破的约定
 
 **1. 菜单项创建后不许改写。** IINA 整个 App 只有一个 Plugins 菜单，每次切窗口都会 `removeAllItems()` 后只重建活动窗口的项；被切走的窗口那个 `NSMenuItem` 就此释放，而 `JavascriptPluginMenuItem` 用 `unowned var nsMenuItem` 持有它。之后再写 `.title` / `.selected` 就是 use-after-free，Swift 直接 `abort()`。要变就整表重建（`rebuildMenu()`）。
 
@@ -37,7 +37,9 @@ make undev    # 撤掉软链
 
 **3. `overlay` 的调用要等加载完成。** `loadFile()` 把 `overlayViewLoaded = true` 放在 `DispatchQueue.main.async` 里，`show()` / `postMessage()` / `onMessage()` 在标志为 false 时**静默返回**。而 `setClickable()` 是唯一没有守卫的，它会在插件后台队列上触发 `pluginInstance.overlayView` 的 `lazy` 初始化，和主队列抢——结果可能造出两个视图，`show()` 解的是没挂上去的那个。所以只在 `iina.plugin-overlay-loaded` 之后才碰它。
 
-自测里对这三条都有断言，改坏了 `make test` 会红。
+自测里对前三条都有断言，改坏了 `make test` 会红。
+
+**4. shell 脚本要同时能在 BSD 和 GNU 工具链上跑。** 本地是 macOS，CI 是 `ubuntu-latest`，同一个脚本两边都要过。已经踩过的坑：`mktemp -t info` 在 BSD 上会自动补 `XXXXXX`，GNU 上直接报 `too few X's in template` 退出；`sed -i ''`、`stat -f`、`date -r`、`readlink -f` 同理各偏一边。写脚本时用两边都认的写法（模板自带 `XXXXXX`、`sed -i.bak` 之类），别指望 `bash -n` 能发现——它只查语法，这类问题只有真跑才炸。
 
 ## 提交
 

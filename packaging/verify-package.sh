@@ -26,7 +26,12 @@ printf '%s\n' "$LISTING" | grep -qx 'Info.json' || fail "Info.json is not at the
 [ "$(printf '%s\n' "$LISTING" | grep -c .)" -ge 3 ] || fail "archive holds fewer than 3 entries — build is incomplete"
 
 # The manifest IINA downloads for its update check must be the one users install.
-TMP_INFO="$(mktemp -t info)"
+#
+# 显式写模板，不用 `mktemp -t info`：BSD 的 mktemp 会给 -t 模板自动补 XXXXXX，
+# GNU 的不会，在 Linux 上直接 `mktemp: too few X's in template 'info'` 退出 1。
+# 这个脚本在 CI（ubuntu-latest）里跑，所以模板必须自己带 X。
+TMP_INFO="$(mktemp "${TMPDIR:-/tmp}/iina-verify-info.XXXXXX")"
+trap 'rm -f "$TMP_INFO"' EXIT
 unzip -p "$PKG" Info.json > "$TMP_INFO"
 cmp -s "$TMP_INFO" "$ROOT/Info.json" || fail "packaged Info.json differs from the repository root copy"
 
@@ -51,8 +56,6 @@ fi
 
 LEAKED="$(printf '%s\n' "$LISTING" | grep -E '^(tests|packaging|scripts|\.github|build)/' || true)"
 [ -z "$LEAKED" ] || fail "repo tooling leaked into the package: $LEAKED"
-
-rm -f "$TMP_INFO"
 
 SIZE="$(wc -c < "$PKG" | tr -d ' ')"
 echo "verify-package: OK — $PKG ($SIZE bytes, $(printf '%s\n' "$LISTING" | grep -c . ) entries)"
