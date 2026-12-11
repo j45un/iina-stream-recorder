@@ -1,0 +1,50 @@
+name: Bug report
+description: 插件没按预期工作
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        先确认几件事，能省掉一半的来回：
+
+        - 重启过 IINA 吗？插件 JS 是启动时加载的，改完不重启等于没改。
+        - 「设置 › 插件」里 Live Recorder 是启用状态吗？
+        - 录制文件在不在？`录制选项 › 打开录制文件夹` 能直接定位。
+        - 悬浮层问题：先点一次 `录制选项 › 悬浮层自检`，它会显示整条链路的状态。
+
+  - type: input
+    id: versions
+    attributes:
+      label: 版本
+      description: IINA 版本、macOS 版本、插件版本（设置 › 插件里能看到）
+      placeholder: IINA 1.4.4 / macOS 15.2 / Live Recorder 1.0.0
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 用 IINA 打开 <直播地址类型，比如 HLS / FLV>
+        2. 按 ⌃⇧R 开始录制
+        3. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望 vs 实际
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志
+      description: |
+        「窗口 › 日志查看器」里选子系统 `player1 - Live Recorder`，把相关几行贴上来。
+        悬浮层问题请附上 `录制选项 › 悬浮层自检` 的 OSD 内容，或插件数据目录下的
+        `overlay-debug.log`。
+      render: text

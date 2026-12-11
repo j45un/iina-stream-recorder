@@ -2,6 +2,16 @@
 
 边看边录 IINA 里正在播放的直播流，不转码、不二次拉流。
 
+[![ci](https://github.com/j45un/iina-stream-recorder/actions/workflows/ci.yml/badge.svg)](https://github.com/j45un/iina-stream-recorder/actions/workflows/ci.yml)
+[![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![IINA](https://img.shields.io/badge/IINA-1.4%2B-lightgrey)
+
+```
+IINA → 设置 → 插件 → 安装插件 → From GitHub → j45un/iina-stream-recorder
+```
+
+macOS · IINA 1.4+ · MIT · 无依赖、无构建步骤、不联网
+
 ## 功能
 
 | 能力 | 说明 |
@@ -27,20 +37,21 @@
 IINA 的插件管理器支持直接输入仓库名：
 
 1. 打开 IINA →「设置 › 插件」→「安装插件」→ 选 **From GitHub**
-2. 输入 `jasun/iina-stream-recorder`
+2. 输入 `j45un/iina-stream-recorder`
 3. 重启 IINA，在插件列表里启用 **Live Recorder**
 
-IINA 会优先下载 latest release 里的 `*.iinaplgz`；没有 release 时退回 `archive/main.zip` 从源码装。
+IINA 优先下载 latest release 里的 `*.iinaplgz`，这是**唯一受支持的安装方式**：仓库根是源码树（清单在根、运行时文件在 `plugin/`），而 `archive/main.zip` 的兜底路径会把整棵树当成插件目录，找不到 `entry`。所以发布时必须挂一个 `.iinaplgz` 资产，`release.yml` 已经自动做了这件事。
 
 ### 从源码装（开发）
 
 ```bash
-./install.sh            # 开发模式：软链，改代码重启 IINA 即生效
-./install.sh --copy     # 正式安装：只复制插件文件
-./install.sh --uninstall
+make dev      # 生成 dev 清单 + 软链进 IINA 插件目录，改代码重启 IINA 即生效
+make undev    # 撤掉软链
 ```
 
-装完重启 IINA →「设置 › 插件」→ 启用 **Live Recorder**。偏好页在同一面板的 Preferences 标签。
+开发版在 IINA 里显示为 **Live Recorder (dev)**，identifier 带 `.dev` 后缀，可以和正式安装的版本共存，互不覆盖设置。
+
+装完重启 IINA →「设置 › 插件」→ 启用 **Live Recorder (dev)**。偏好页在同一面板的 Preferences 标签。
 
 ## 使用
 
@@ -103,9 +114,9 @@ ffmpeg -i tmp.ts -map 0:v:0 -map 0:a:0? -dn -sn -c copy \
 **已有的坏文件不用重录**，直接原地修：
 
 ```bash
-./fix-mp4.sh ~/Movies/IINA\ Recordings            # 批量生成 *.fixed.mp4，原文件不动
-./fix-mp4.sh 某个文件.mp4 --replace                # 修好后替换原文件
-./fix-mp4.sh ~/Movies/IINA\ Recordings --check     # 只检查哪些坏了（不改文件）
+./scripts/fix-mp4.sh ~/Movies/IINA\ Recordings            # 批量生成 *.fixed.mp4，原文件不动
+./scripts/fix-mp4.sh 某个文件.mp4 --replace                # 修好后替换原文件
+./scripts/fix-mp4.sh ~/Movies/IINA\ Recordings --check     # 只检查哪些坏了（不改文件）
 ```
 
 `--check` 和修复后的验证都走系统自己的 `/usr/bin/avconvert`（AVFoundation 同一条解码链路），解码前 3 秒能过就说明 Finder/Quick Look 能预览。
@@ -260,26 +271,35 @@ BUG IN CLIENT OF LIBDISPATCH: trying to lock recursively
 
 ## 目录结构
 
-插件文件必须在**仓库根目录**——IINA 从源码安装时下载的是 `archive/main.zip`，解压后直接找根目录下的 `Info.json`。
+```
+Info.json             # 清单：元数据、权限、偏好默认值、ghRepo/ghVersion
+plugin/               # 运行时文件，打包时摊平到包根
+  main.js             #   全部逻辑（无构建步骤，纯 ES6）
+  overlay.html        #   录制中的悬浮指示层（不可点击）
+  preferences.html    #   偏好页，手写绑定（不依赖 data-pref-key 的隐式行为）
+  Info.json           #   `make dev` 生成，identifier 带 .dev 后缀（gitignored）
+packaging/
+  pack.sh             # 打包：门禁 + 暂存 + 压缩 + 校验
+  zip-plugin.sh       # 生成 IINA 认的 .iinaplgz（顶层平铺，无外层目录）
+  verify-package.sh   # 按 IINA 的消费方式校验产物
+  dev-manifest.mjs    # 从根 Info.json 生成 dev 清单
+  bump-version.mjs    # 改版本号 + ghVersion 自增
+scripts/
+  dev.sh              # make dev / undev 的实现
+  fix-mp4.sh          # 修复已录好的、macOS 无法预览的 MP4
+tests/simulate.js     # mock iina 对象跑主链路 + 文案表校验
+.github/              # CI、发布、main→master 镜像、issue/PR 模板
+```
 
-```
-Info.json              # 元数据、权限、偏好默认值、ghRepo/ghVersion
-main.js                # 全部逻辑（无构建步骤，纯 ES6）
-overlay.html           # 录制中的悬浮指示层（不可点击）
-preferences.html       # 偏好页，手写绑定（不依赖 data-pref-key 的隐式行为）
-tests/simulate.js      # mock iina 对象跑主链路，node tests/simulate.js
-install.sh             # 本机安装 / 卸载
-release.sh             # 打包成 .iinaplgz + 打印发布命令
-fix-mp4.sh             # 修复已录好的、macOS 无法预览的 MP4
-```
+**为什么清单在根、源码在 `plugin/`**：IINA 从源码安装时下载 `archive/main.zip` 并 `mv */*`，要求根目录有 `Info.json`；更新检查则直接抓 `raw.githubusercontent.com/<ghRepo>/<branch>/Info.json`。而 `plugin/` 是一份「即将成为包根」的目录，`pack.sh` 把它摊平——所以根 `Info.json` 里的 `entry` 写的是 `main.js`，不是 `plugin/main.js`。
 
 ## 发布
 
 ### 1. 打包
 
 ```bash
-./release.sh 1.0.1     # 改版本号、ghVersion 自动 +1、跑自测、打包
-./release.sh           # 不改版本，按现有 version 打包
+make pack                # 按现有版本号打包
+make pack VERSION=1.0.1  # 改版本号 + ghVersion 自增 + 自测 + 打包 + 校验
 ```
 
 产物：`build/LiveRecorder-<version>.iinaplgz`，里面只有 `Info.json` / `main.js` / `overlay.html` / `preferences.html` / `LICENSE`。
@@ -289,27 +309,30 @@ fix-mp4.sh             # 修复已录好的、macOS 无法预览的 MP4
 | 字段 | 作用 |
 | --- | --- |
 | `ghRepo` | `owner/repo`，IINA 用它匹配安装来源、拼更新检查地址 |
-| `ghVersion` | 整数，**每次发版必须 +1**。IINA 拉 `raw.githubusercontent.com/<ghRepo>/master/Info.json`，比这个数变大才提示更新 |
+| `ghVersion` | 整数，**每次发版必须 +1**。IINA 拉 `raw.githubusercontent.com/<ghRepo>/<branch>/Info.json`，比这个数变大才提示更新 |
 
 ### 2. 推到 GitHub
 
 ```bash
-git remote add origin git@github.com:jasun/iina-stream-recorder.git
+git remote add origin git@github.com:j45un/iina-stream-recorder.git
 git push -u origin main
-git push origin main:master    # ← 重要，见下面
 git tag v1.0.0 && git push origin v1.0.0
 ```
 
-**为什么要同时推 `master`**：IINA 安装读 `archive/main.zip`，更新检查读 `.../master/Info.json`，两个分支名在源码里是写死的。只推 `main` 的话用户永远收不到更新提示。
+`master` 不用手动推——`.github/workflows/mirror-master.yml` 会在每次 `main` 更新后把它快进到同一提交。
+
+**为什么还需要 `master`**：IINA 1.4.x 的更新检查硬编码读 `master`，1.5.0+ 改读 `main`。两个版本都有人在用，所以两个地址都得有内容。
 
 ### 3. 传 release
+
+打 tag 后 `.github/workflows/release.yml` 会自动构建并创建 release（先校验 tag 与 `Info.json` 的版本一致，再跑测试和打包）。本地手动发也可以：
 
 ```bash
 gh release create v1.0.0 build/LiveRecorder-1.0.0.iinaplgz \
   --title "1.0.0" --notes "首个公开版本"
 ```
 
-没有 `gh` 就去 `https://github.com/<owner>/<repo>/releases/new` 手动上传。**资产文件名必须保留 `.iinaplgz` 后缀**——IINA 就是靠这个后缀认出安装包的；没有它就只能退回源码安装。
+**资产文件名必须保留 `.iinaplgz` 后缀**——IINA 就是靠这个后缀认出安装包的；没有它就只能退回源码安装。
 
 ### 4. 上架官方列表（可选）
 
@@ -321,9 +344,9 @@ gh release create v1.0.0 build/LiveRecorder-1.0.0.iinaplgz \
 ```json
 {
   "name": "Live Recorder",
-  "url": "https://github.com/jasun/iina-stream-recorder",
+  "url": "https://github.com/j45un/iina-stream-recorder",
   "desc": "为直播流一键录制：边看边存、定时停止、断流续录、可选转封装 MP4。",
-  "id": "com.jasun.iina-live-recorder"
+  "id": "com.j45un.iina-live-recorder"
 }
 ```
 
@@ -333,10 +356,10 @@ gh release create v1.0.0 build/LiveRecorder-1.0.0.iinaplgz \
 
 ### 发版检查清单
 
-- [ ] `./release.sh <新版本>` 通过（脚本会先跑 `node --check` 和自测）
+- [ ] `make pack VERSION=<新版本>` 通过（脚本会先跑 `node --check` 和自测）
 - [ ] `Info.json` 的 `ghVersion` 比上一版大
 - [ ] release 里挂的是 `.iinaplgz`，不是 zip
-- [ ] `main` 和 `master` 都推了
+- [ ] `main` 推了，且 `master` 已被工作流快进
 - [ ] 找台干净机器，用 `owner/repo` 走一遍 IINA 的安装流程
 
 ## 多语言
@@ -352,7 +375,7 @@ Intl.DateTimeFormat().resolvedOptions().locale   // → "zh-Hans-CN" / "en-US"
 
 实现要点：
 
-- `main.js` 和 `preferences.html` 各自持有一份 `I18N` 表——设置页是独立的 JS 上下文，没法 `import` 主文件，而 `file://` 下的 `fetch` 又被 CORS 挡着，所以只能各存一份
+- `plugin/main.js` 和 `plugin/preferences.html` 各自持有一份 `I18N` 表——设置页是独立的 JS 上下文，没法 `import` 主文件，而 `file://` 下的 `fetch` 又被 CORS 挡着，所以只能各存一份
 - 两份表由测试守护：`node tests/simulate.js` 会解析两个文件里的字典，断言中英 key 完全对齐、`t("…")` 与 `data-i18n*` 引用的 key 都有定义
 - 占位符用位置参数：`t("o.started", name)` → `开始录制：xxx` / `Recording: xxx`
 - 切换语言后菜单要重建，所以 `menuSignatureNow()` 把 locale 也算进签名，并有一个 2 秒轮询——IINA 的偏好没有变更事件，只能轮询
@@ -361,12 +384,15 @@ Intl.DateTimeFormat().resolvedOptions().locale   // → "zh-Hans-CN" / "en-US"
 ## 开发
 
 ```bash
-node --check main.js
-node tests/simulate.js
-./install.sh && open -a IINA
+make test     # node --check + 63 条逻辑自测
+make dev      # 软链进 IINA（生成 dev 清单）
+make pack     # 打包 + 包结构校验
+make undev    # 撤掉软链
 ```
 
 调试看 IINA 的「窗口 › 日志查看器」，子系统选 `player<id> - Live Recorder`；1.4.0+ 还可以用「插件 › 开发者工具」在插件上下文里跑 JS。
+
+改动前请先读 [CONTRIBUTING.md](CONTRIBUTING.md)——里面记着三个**会直接崩掉 IINA** 的坑（菜单就地改写、入口里刷新菜单、overlay 的调用时序），自测里都有对应断言。
 
 ## 权限说明
 

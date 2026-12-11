@@ -1,0 +1,36 @@
+name: mirror-master
+
+# IINA 检查更新时读的分支名是硬编码的，而且不同版本不一样：
+#   1.4.x        → raw.githubusercontent.com/<ghRepo>/master/Info.json
+#   1.5.0 及以后 → raw.githubusercontent.com/<ghRepo>/main/Info.json
+# 两个版本都有人在用，所以两个地址都得有内容。
+#
+# 本仓库以 main 为默认分支（唯一有人提交的分支），master 只是它的镜像：没有任何东西
+# 合进 master，对 master 提 PR 是错误操作。
+on:
+  push:
+    branches: [main]
+  # 失败后手动重跑，以及 master 被误删时重建
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mirror-master
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          # 全量历史：git 只推它能证明的快进，而证明需要 master 当前指向的那个 commit 在本地。
+          fetch-depth: 0
+
+      # 故意不用 --force：如果 master 已经分叉，说明有人往里提交了，这里应该响亮地失败，
+      # 而不是把那个提交抹掉。确认无误后再手动 `git push --force origin main:master`。
+      - name: 快进 master 到 main
+        run: git push origin HEAD:refs/heads/master

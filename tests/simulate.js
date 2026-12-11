@@ -6,7 +6,9 @@ const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
 
-const pluginDir = path.join(__dirname, "..");
+// 运行时文件在 plugin/ 下，包内布局由 packaging/pack.sh 负责摊平
+const rootDir = path.join(__dirname, "..");
+const pluginDir = path.join(rootDir, "plugin");
 const source = fs.readFileSync(path.join(pluginDir, "main.js"), "utf8");
 
 const calls = [];
@@ -28,7 +30,7 @@ const prefs = {
 
 // 模拟磁盘上已持久化的偏好（IINA 的 .preferences/<id>.plist）
 const DISK_PLIST =
-  "/Users/test/plugins/.preferences/com.jasun.iina-live-recorder.plist";
+  "/Users/test/plugins/.preferences/com.j45un.iina-live-recorder.plist";
 let diskPlistContent = "";
 
 let recordPath = "";
@@ -152,7 +154,7 @@ const iina = {
     resolvePath: (p) =>
       String(p)
         .replace(/^~/, "/Users/test")
-        .replace(/^@data/, "/Users/test/plugins/.data/com.jasun.iina-live-recorder"),
+        .replace(/^@data/, "/Users/test/plugins/.data/com.j45un.iina-live-recorder"),
     fileInPath: (p) => p === "ffmpeg" || p === "ffprobe",
     exec: async (bin, args) => {
       calls.push(["exec", bin, args.join(" ")]);
@@ -448,7 +450,7 @@ function sleep(ms) {
   // 诊断链路：页面回传消息必须已订阅，且日志落到 @data（否则出问题时无法定位）
   assert(!!overlayListeners.hello, "订阅页面 hello（确认 webview 真的加载了页面）");
   assert(!!overlayListeners.ack, "订阅页面 ack（确认 state 消息真的投递到了页面）");
-  const debugPath = "/Users/test/plugins/.data/com.jasun.iina-live-recorder/overlay-debug.log";
+  const debugPath = "/Users/test/plugins/.data/com.j45un.iina-live-recorder/overlay-debug.log";
   assert(files.has(debugPath), "悬浮层诊断日志写到 @data：" + debugPath);
 
   // 录制状态菜单应报出实时大小

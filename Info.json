@@ -1,13 +1,13 @@
 {
   "name": "Live Recorder",
-  "identifier": "com.jasun.iina-live-recorder",
+  "identifier": "com.j45un.iina-live-recorder",
   "version": "1.0.0",
   "ghVersion": 1,
-  "ghRepo": "jasun/iina-stream-recorder",
+  "ghRepo": "j45un/iina-stream-recorder",
   "description": "为直播流一键录制：边看边存、定时停止、断流自动续录、可选转封装 MP4。",
   "author": {
-    "name": "jasun",
-    "url": "https://github.com/jasun/iina-stream-recorder"
+    "name": "j45un",
+    "url": "https://github.com/j45un/iina-stream-recorder"
   },
   "entry": "main.js",
   "preferencesPage": "preferences.html",

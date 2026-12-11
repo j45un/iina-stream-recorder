@@ -1,12 +1,13 @@
-# 打包产物
+.DS_Store
+
+# 打包中间产物与最终包
 build/
 *.iinaplgz
 
-# 本机的插件开发软链 / 测试残留
-.tmp-probe/
-*.fixed.mp4
-.trash-*
+# `make dev` 从根 Info.json 生成的 dev 清单（identifier 带 .dev 后缀），不纳入版本控制
+plugin/Info.json
 
-# 系统与工具
-.DS_Store
+node_modules/
+
+# 项目内的工作记录（AI 协作笔记），不发布
 .workbuddy-ai/

@@ -1,0 +1,32 @@
+name: Feature request
+description: 想要的功能或行为调整
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 你遇到的情况
+      description: 现在是怎么做的，哪里别扭
+    validations:
+      required: true
+
+  - type: textarea
+    id: idea
+    attributes:
+      label: 你希望的改法
+      description: 具体到「按什么、看到什么」最好
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 试过的替代方案
+      description: 比如用别的工具、mpv 参数、ffmpeg 命令
+
+  - type: markdown
+    attributes:
+      value: |
+        **有一类需求要先说清楚**：插件只能录 mpv **已经拉到**的流，录制走 `stream-record`，
+        写的是 demuxer 收到的数据包。所以「录制时转码」「录完自动上传」「多路同时录」
+        这些不是加个参数的事，得先讨论架构。

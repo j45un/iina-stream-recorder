@@ -64,7 +64,11 @@ function pad(n) {
  * for anything the plugin instance reports as undefined/empty.
  * ------------------------------------------------------------------ */
 
-const PLUGIN_ID = "com.jasun.iina-live-recorder";
+const PLUGIN_ID = "com.j45un.iina-live-recorder";
+// `make dev` links plugin/ with a manifest whose identifier carries a ".dev" suffix, so
+// the dev build keeps its own settings and can sit next to an installed copy. IINA gives
+// the plugin no way to read its own identifier, so try the dev name first and fall back.
+const PLUGIN_IDS = [PLUGIN_ID + ".dev", PLUGIN_ID];
 let diskPrefsCache = { at: 0, data: null };
 
 function decodeXml(s) {
@@ -100,9 +104,11 @@ function readDiskPrefs() {
     const root = String(dataDir)
       .replace(/\/+$/, "")
       .replace(/\/\.data\/[^\/]+$/, "");
-    const p = root + "/.preferences/" + PLUGIN_ID + ".plist";
-    if (!file.exists(p)) return null;
-    return parsePlist(String(file.read(p, {}) || ""));
+    for (let i = 0; i < PLUGIN_IDS.length; i++) {
+      const p = root + "/.preferences/" + PLUGIN_IDS[i] + ".plist";
+      if (file.exists(p)) return parsePlist(String(file.read(p, {}) || ""));
+    }
+    return null;
   } catch (e) {
     log.warn("cannot read persisted preferences: " + e);
     return null;

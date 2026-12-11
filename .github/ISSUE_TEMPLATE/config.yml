@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: IINA 本身的问题
+    url: https://github.com/iina/iina/issues
+    about: 播放、崩溃、界面问题请报给 IINA；只有录制相关的问题才属于这个插件
