@@ -2,6 +2,17 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [1.0.1] — 2026-12-11
+
+### 修复
+
+- 转封装失败时不再留下 0 字节的 `.mp4`。之前只清了中间 TS，ffmpeg 建出来的输出文件留在原地——用户看到「已保留原始文件」的提示，目录里却多一个和源文件同名、双击打不开的空壳
+- 通过 GitHub 安装不再报「IINA 无法加载此插件，可能是格式错误」。运行时文件移回仓库根，IINA 在拿不到 release 资产时走的 `archive/main.zip` 兜底路径（`api.github.com` 限流就会走到）才找得到 `entry`
+
+### 变更
+
+- 仓库结构：`main.js` / `overlay.html` / `preferences.html` 从 `plugin/` 移回根目录；`make dev` 改为在 `build/dev/` 拼一份开发插件目录（`.dev` 清单 + 三个软链），改代码仍即时生效
+
 ## [1.0.0] — 2026-12-11
 
 首个可用版本。
