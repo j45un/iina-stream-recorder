@@ -213,6 +213,7 @@ const I18N = {
     "o.notRecording": "当前没有在录制",
     "o.status": "录制中 {0} · {1} · {2}",
     "o.dirSet": "保存目录：{0}",
+    "o.dirTitle": "选择录制保存目录",
     "o.dirOpenFailed": "打不开目录：{0}",
     "o.overlayUnavailable": "悬浮指示层不可用，请重启 IINA 后重试（录制不受影响）",
     "o.overlayHidden": "悬浮指示层可能未显示（录制不受影响）",
@@ -278,6 +279,7 @@ const I18N = {
     "o.notRecording": "Not recording right now",
     "o.status": "Recording {0} · {1} · {2}",
     "o.dirSet": "Output folder: {0}",
+    "o.dirTitle": "Choose a folder for recordings",
     "o.dirOpenFailed": "Cannot open {0}",
     "o.overlayUnavailable": "Indicator unavailable — restart IINA and retry (recording is unaffected)",
     "o.overlayHidden": "Indicator may not be visible (recording is unaffected)",
@@ -1435,22 +1437,28 @@ function buildMenuItems() {
   // items — that is what keeps the whole plugin inside a single visual group.
   const optionsMenu = menu.item(t("m.options"));
   optionsMenu.addSubMenuItem(
-    menu.item(t("m.chooseDir"), function () {
+    menu.item(t("m.chooseDir"), async function () {
       let dir = "";
       try {
-        dir = utils.chooseFile("选择录制保存目录", { chooseDir: true });
+        // IINA 的 utils.chooseFile 返回的是 Promise（resolve 出路径字符串），不是字符串。
+        // 少写一个 await，存进偏好的就是 Promise 对象，落到 plist 里变成 "[object Object]",
+        // 之后每次录制都往一个叫 [object Object] 的目录写。
+        dir = await utils.chooseFile(t("o.dirTitle"), { chooseDir: true });
       } catch (e) {
         log.warn("chooseFile failed: " + e);
       }
-      if (dir) {
-        preferences.set("outputDir", dir);
-        try {
-          preferences.sync();
-        } catch (e) {
-          /* ignore */
-        }
-        osd(t("o.dirSet", dir));
+      // 防御：个别版本/多选场景可能回数组或 { path } 对象
+      if (dir && typeof dir !== "string") {
+        dir = Array.isArray(dir) ? dir[0] : dir.path || dir.url || "";
       }
+      if (!dir) return;
+      preferences.set("outputDir", String(dir));
+      try {
+        preferences.sync();
+      } catch (e) {
+        /* ignore */
+      }
+      osd(t("o.dirSet", dir));
     })
   );
   optionsMenu.addSubMenuItem(

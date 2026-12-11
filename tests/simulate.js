@@ -207,7 +207,7 @@ const iina = {
       calls.push(["ask", m]);
       return true;
     },
-    chooseFile: () => "",
+    chooseFile: () => Promise.resolve("/Users/test/Chosen Folder"),
   },
   file: {
     exists: (p) => files.has(p) || dirs.has(p) || p === DISK_PLIST,
@@ -597,6 +597,17 @@ function sleep(ms) {
     "失败时提示保留了原始文件"
   );
   ffmpegFail = false;
+
+  // ---- 选目录：utils.chooseFile 返回的是 Promise，必须 await 之后再存 ----
+  // 少一个 await 就会把 Promise 写进偏好，落到 plist 里是 "[object Object]"，
+  // 之后每次录制都往一个叫 [object Object] 的目录写。
+  const chooseDirItem = menuItems.find((i) => /选择保存目录/.test(i.title));
+  assert(chooseDirItem, "菜单里有「选择保存目录…」");
+  await chooseDirItem.action();
+  assert(
+    prefs.outputDir === "/Users/test/Chosen Folder",
+    "选完目录存的是路径字符串：" + JSON.stringify(prefs.outputDir)
+  );
 
   // 语言切换：偏好改成 en 后，下一次菜单重建应整体变英文（菜单签名里带 locale）
   prefs.language = "en";
