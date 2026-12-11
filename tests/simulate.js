@@ -1,0 +1,472 @@
+// 无 IINA 环境下的逻辑自测：用 mock 的 iina 对象加载 main.js，
+// 走一遍「开始录制 → 写文件 → 停止录制」的主链路。
+// 运行：node tests/simulate.js
+
+const fs = require("fs");
+const path = require("path");
+const vm = require("vm");
+
+const pluginDir = path.join(__dirname, "..");
+const source = fs.readFileSync(path.join(pluginDir, "main.js"), "utf8");
+
+const calls = [];
+const handlers = {};
+const files = new Map();
+const dirs = new Set();
+const prefs = {
+  outputDir: "",
+  filenameTemplate: "{title}_{date}-{time}",
+  defaultDuration: 0,
+  autoResume: true,
+  remuxToMp4: false,
+  revealInFinder: false,
+  ffmpegPath: "",
+  autoStart: false,
+};
+
+// 模拟磁盘上已持久化的偏好（IINA 的 .preferences/<id>.plist）
+const DISK_PLIST =
+  "/Users/test/plugins/.preferences/com.jasun.iina-live-recorder.plist";
+let diskPlistContent = "";
+
+let recordPath = "";
+let fileFormat = "mpegts";
+let menuItems = [];
+const overlayFiles = [];
+const overlayStates = [];
+let overlayClickable = null;
+let overlayShown = false;
+// 真实 IINA 行为：overlay.loadFile() 在 DispatchQueue.main.async 里才把
+// overlayViewLoaded 置 true，在此之前 show()/postMessage()/hide() 全部被静默丢弃。
+let overlayViewLoaded = false;
+let overlayDropped = 0;
+const OVERLAY_LOAD_DELAY = 120;
+
+// 转封装相关
+const ffmpegCalls = [];
+const ffprobeCalls = [];
+let ffprobeCodec = "h264";
+
+// 菜单：多开崩溃回归用
+const menuMutations = [];
+let menuRebuilds = 0;
+
+const iina = {
+  core: {
+    status: {
+      idle: false,
+      paused: false,
+      duration: 0,
+      position: 10,
+      url: "https://live.example.com/chan/index.m3u8",
+      title: "测试频道 4K",
+      isNetworkResource: true,
+    },
+    osd: (m) => calls.push(["osd", m]),
+    pause: () => {},
+    resume: () => {},
+  },
+  event: {
+    on: (name, cb) => {
+      handlers[name] = cb;
+      return "id:" + name;
+    },
+    off: () => {},
+  },
+  mpv: {
+    getString: (k) => {
+      if (k === "stream-record") return recordPath;
+      if (k === "file-format") return fileFormat;
+      if (k === "media-title") return "测试频道 4K";
+      return "";
+    },
+    getNumber: () => 0,
+    set: (k, v) => {
+      if (k === "stream-record") {
+        recordPath = v;
+        if (v) files.set(v, 0);
+      }
+      calls.push(["mpv.set", k, v]);
+    },
+    command: () => {},
+  },
+  menu: {
+    item: (title, action, opts) => {
+      const item = {
+        _title: title,
+        _selected: !!(opts && opts.selected),
+        action,
+        enabled: true,
+        keyBinding: opts && opts.keyBinding,
+        children: [],
+        addSubMenuItem(child) {
+          this.children.push(child);
+          return child;
+        },
+      };
+      // 真实 IINA 里 JavascriptPluginMenuItem 用 `unowned var nsMenuItem` 持有原生菜单项，
+      // 窗口切换后那个菜单项会被释放，之后再写 .title/.selected 就是 use-after-free → abort()。
+      // 这里把写入全部记下来，断言插件创建后不再改写。
+      Object.defineProperty(item, "title", {
+        get() {
+          return this._title;
+        },
+        set(v) {
+          menuMutations.push(["title", v]);
+          this._title = v;
+        },
+      });
+      Object.defineProperty(item, "selected", {
+        get() {
+          return this._selected;
+        },
+        set(v) {
+          menuMutations.push(["selected", v]);
+          this._selected = v;
+        },
+      });
+      menuItems.push(item);
+      return item;
+    },
+    separator: () => ({ separator: true }),
+    addItem: (item) => calls.push(["menu.add", item.title]),
+    forceUpdate: () => calls.push(["menu.forceUpdate"]),
+    removeAllItems: () => {
+      menuRebuilds++;
+      menuItems.length = 0;
+    },
+  },
+  utils: {
+    resolvePath: (p) =>
+      String(p)
+        .replace(/^~/, "/Users/test")
+        .replace(/^@data/, "/Users/test/plugins/.data/com.jasun.iina-live-recorder"),
+    fileInPath: (p) => p === "ffmpeg" || p === "ffprobe",
+    exec: async (bin, args) => {
+      calls.push(["exec", bin, args.join(" ")]);
+      if (bin === "/bin/mkdir") {
+        dirs.add(args[args.length - 1]);
+        return { status: 0, stdout: "", stderr: "" };
+      }
+      if (bin === "/usr/bin/stat") {
+        const p = args[args.length - 1];
+        return { status: 0, stdout: String(files.get(p) || 0), stderr: "" };
+      }
+      if (bin === "/bin/test") {
+        return { status: dirs.has(args[1]) ? 0 : 1, stdout: "", stderr: "" };
+      }
+      if (bin === "/bin/rm") {
+        files.delete(args[args.length - 1]);
+        return { status: 0, stdout: "", stderr: "" };
+      }
+      if (bin === "ffprobe") {
+        ffprobeCalls.push(args.join(" "));
+        const joined = args.join(" ");
+        if (joined.indexOf("stream=codec_name") >= 0) {
+          return { status: 0, stdout: ffprobeCodec + "\n", stderr: "" };
+        }
+        if (joined.indexOf("packet=pts_time,flags") >= 0) {
+          // 模拟「录制从 GOP 中间开始」：前两帧不是关键帧
+          return {
+            status: 0,
+            stdout: "0.000000,___\n0.033000,___\n1.161000,K__\n1.194000,___\n",
+            stderr: "",
+          };
+        }
+        return { status: 0, stdout: "", stderr: "" };
+      }
+      if (bin === "ffmpeg") {
+        ffmpegCalls.push(args);
+        const out = args[args.length - 1];
+        files.set(out, 2 * 1024 * 1024);
+        return { status: 0, stdout: "", stderr: "" };
+      }
+      return { status: 0, stdout: "", stderr: "" };
+    },
+    ask: (m) => {
+      calls.push(["ask", m]);
+      return true;
+    },
+    chooseFile: () => "",
+  },
+  file: {
+    exists: (p) => files.has(p) || dirs.has(p) || p === DISK_PLIST,
+    write: (p, c) => {
+      calls.push(["file.write", p]);
+      files.set(p, String(c).length);
+    },
+    read: (p) => {
+      if (p === DISK_PLIST) return diskPlistContent;
+      throw new Error("unexpected read: " + p);
+    },
+    delete: (p) => {
+      calls.push(["file.delete", p]);
+      files.delete(p);
+    },
+    showInFinder: (p) => calls.push(["reveal", p]),
+    trash: (p) => calls.push(["trash", p]),
+  },
+  preferences: {
+    get: (k) => prefs[k],
+    set: (k, v) => {
+      prefs[k] = v;
+    },
+    sync: () => {},
+  },
+  overlay: {
+    loadFile: (p) => {
+      overlayFiles.push(p);
+      overlayViewLoaded = false;
+      setTimeout(() => {
+        overlayViewLoaded = true;
+        if (handlers["iina.plugin-overlay-loaded"]) handlers["iina.plugin-overlay-loaded"]();
+      }, OVERLAY_LOAD_DELAY);
+    },
+    setClickable: (v) => {
+      overlayClickable = v;
+    },
+    postMessage: (name, data) => {
+      if (!overlayViewLoaded) {
+        overlayDropped++;
+        return;
+      }
+      if (name === "state") overlayStates.push(data);
+    },
+    show: () => {
+      if (!overlayViewLoaded) {
+        overlayDropped++;
+        return;
+      }
+      overlayShown = true;
+    },
+    hide: () => {
+      if (!overlayViewLoaded) return;
+      overlayShown = false;
+    },
+  },
+  console: {
+    log: (m) => calls.push(["log", m]),
+    warn: (m) => calls.push(["warn", m]),
+    error: (m) => calls.push(["error", m]),
+  },
+};
+
+const sandbox = {
+  iina,
+  setTimeout,
+  clearTimeout,
+  setInterval,
+  clearInterval,
+  Promise,
+  Date,
+  Math,
+  JSON,
+  parseInt,
+  parseFloat,
+  isNaN,
+  isFinite,
+  String,
+  Number,
+  Array,
+  Object,
+  RegExp,
+};
+sandbox.global = sandbox;
+
+vm.createContext(sandbox);
+vm.runInContext(source, sandbox, { filename: "main.js" });
+
+function assert(cond, msg) {
+  if (!cond) {
+    console.error("FAIL: " + msg);
+    process.exitCode = 1;
+    return false;
+  }
+  console.log("ok  - " + msg);
+  return true;
+}
+
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+(async function run() {
+  assert(menuItems.length >= 4, "菜单项已注册（" + menuItems.length + " 项）");
+
+  const toggle = menuItems.find((i) => /录制直播/.test(i.title));
+  assert(!!toggle, "找到「开始录制直播」菜单项");
+  assert(toggle.keyBinding === "Ctrl+Shift+r", "快捷键为 Ctrl+Shift+r");
+  assert(!menuItems.some((i) => /按钮|指示器/.test(i.title)), "菜单里没有残留的按钮/指示器项");
+  assert(menuMutations.length === 0, "创建菜单项后不再改写 .title/.selected");
+  assert(menuRebuilds >= 1, "启动时整表重建菜单（" + menuRebuilds + " 次）");
+  // 启动阶段（applicationDidFinishLaunching → createPlayerCore 的 dispatch_once 里）
+  // 调 menu.forceUpdate() 会重入同一个 dispatch_once，libdispatch 直接 SIGTRAP 杀进程。
+  assert(
+    !calls.some((c) => c[0] === "menu.forceUpdate"),
+    "启动阶段绝不刷新菜单（否则 IINA 一启动就崩）"
+  );
+
+  // 磁盘偏好里有 outputDir，但运行中的 plugin 实例读不到（模拟真实故障）
+  diskPlistContent =
+    '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>' +
+    "<key>outputDir</key><string>/Users/test/Custom Recordings</string>" +
+    "<key>container</key><string>mp4</string>" +
+    "</dict></plist>";
+
+  toggle.action();
+  await sleep(300);
+
+  // 多开崩溃回归：IINA 切窗口时 updatePluginMenu() 会把非活动窗口的 NSMenuItem 全部释放，
+  // 而 JavascriptPluginMenuItem 用 `unowned` 持有它。插件若在创建后改写菜单项就会 abort()。
+  assert(
+    menuMutations.length === 0,
+    "录制开始后仍没有任何菜单项被改写（多开不崩）"
+  );
+  assert(menuRebuilds >= 2, "状态变化走整表重建而不是就地改写（" + menuRebuilds + " 次）");
+
+  assert(recordPath.length > 0, "开始录制后 stream-record 已设置");
+  assert(
+    recordPath.indexOf("/Users/test/Custom Recordings/") === 0,
+    "偏好目录生效（即使内存里的 preferences 是空的）：" + recordPath
+  );
+  assert(/\.ts$/.test(recordPath), "mpegts 源自动用 .ts，磁盘里的 container=mp4 被忽略");
+  assert(/测试频道/.test(recordPath), "文件名包含清洗后的标题");
+  assert(
+    !/[\/\\:*?"<>|]/.test(recordPath.slice(recordPath.lastIndexOf("/") + 1)),
+    "文件名无非法字符"
+  );
+
+  const writableChecks = calls.filter((c) => c[0] === "exec" && c[1] === "/bin/test");
+  assert(writableChecks.length > 0, "用 /bin/test -w 检测目录可写");
+  const badDeletes = calls.filter((c) => c[0] === "file.delete");
+  assert(badDeletes.length === 0, "不再用 file.delete 探测目录（它只允许 @data/@tmp）");
+
+  // 悬浮指示层：只在录制中出现，且不拦截鼠标
+  assert(overlayFiles.length === 1 && overlayFiles[0] === "overlay.html", "加载 overlay.html");
+  assert(overlayClickable === false, "指示层不可点击（点击穿透到播放器）");
+  assert(
+    overlayDropped > 0,
+    "加载完成前的 show/postMessage 被丢弃（真实 IINA 行为），靠重试补上"
+  );
+  assert(overlayShown === true, "录制中显示指示层");
+  const lastState = overlayStates[overlayStates.length - 1];
+  assert(lastState && lastState.recording === true, "指示层收到录制状态");
+  assert(
+    lastState && typeof lastState.seconds === "number",
+    "指示层收到秒数（页面本地计时用）"
+  );
+  assert(/^00:0/.test(lastState.elapsed), "指示层显示计时：" + (lastState && lastState.elapsed));
+
+  // 录制状态菜单应报出实时大小
+  files.set(recordPath, 1024 * 1024 * 3);
+  const statusItem = menuItems.find((i) => i.title === "录制状态");
+  statusItem.action();
+  await sleep(120);
+  const statusOsd = calls.filter((c) => c[0] === "osd" && /录制中/.test(c[1])).pop();
+  assert(!!statusOsd && /3\.0 MB/.test(statusOsd[1]), "状态菜单报出大小：" + (statusOsd && statusOsd[1]));
+
+  toggle.action();
+  await sleep(900);
+
+  assert(recordPath === "", "停止后 stream-record 已清空");
+  assert(overlayShown === false, "停止后隐藏指示层");
+  const stoppedOsd = calls.filter((c) => c[0] === "osd" && /录制结束/.test(c[1]));
+  assert(stoppedOsd.length === 1, "停止后给出汇总 OSD：" + (stoppedOsd[0] ? stoppedOsd[0][1] : "无"));
+
+  // FLV 源：扩展名应跟随源流
+  fileFormat = "flv";
+  iina.core.status.url = "https://live.example.com/room/123.flv";
+  toggle.action();
+  await sleep(300);
+  assert(/\.flv$/.test(recordPath), "FLV 源写成 .flv（跟随源容器，不是 bug）");
+  toggle.action();
+  await sleep(900);
+  assert(recordPath === "", "FLV 场景停止成功");
+
+  // 暂停 3 秒后自动收尾
+  iina.core.status.paused = false;
+  toggle.action();
+  await sleep(300);
+  iina.core.status.paused = true;
+  handlers["mpv.pause.changed"]();
+  await sleep(3700);
+  assert(recordPath === "", "暂停 3 秒后自动停止并保存");
+  assert(
+    calls.some((c) => c[0] === "osd" && /暂停/.test(c[1])),
+    "暂停时给出 OSD 提示"
+  );
+
+  // 3 秒内恢复则继续录
+  iina.core.status.paused = false;
+  toggle.action();
+  await sleep(300);
+  iina.core.status.paused = true;
+  handlers["mpv.pause.changed"]();
+  await sleep(1000);
+  iina.core.status.paused = false;
+  handlers["mpv.pause.changed"]();
+  await sleep(3000);
+  assert(recordPath !== "", "3 秒内恢复播放，录制继续");
+  toggle.action();
+  await sleep(900);
+  assert(recordPath === "", "清理：停止录制");
+
+  // 启动 1 秒后 menuBooted 才置位；此后的状态变化才允许刷新菜单（标题才能跟着变）
+  assert(
+    calls.some((c) => c[0] === "menu.forceUpdate"),
+    "运行期状态变化会刷新菜单（标题跟着变）"
+  );
+
+  // 空闲时不应启动
+  iina.core.status.idle = true;
+  const before = recordPath;
+  toggle.action();
+  await sleep(200);
+  assert(recordPath === before, "空闲状态下不会启动录制");
+
+  // ---- 转封装：必须经 MPEG-TS 重建参数集，否则 macOS 拒绝解码 ----
+  // 起因：mpv 录出来的 avcC 里塞了占位 SPS（H.264 Level 1.0），而真实码流是
+  // Level 3.1 / 720x1280。ffmpeg 和 mpv 会忽略它，AVFoundation 却照它建解码器，
+  // 于是 Finder 没缩略图、空格预览报「无法解码」。
+  iina.core.status.idle = false;
+  prefs.remuxToMp4 = true;
+  prefs.revealInFinder = false;
+  fileFormat = "flv";
+  iina.core.status.url = "https://live.example.com/room/123.flv";
+
+  toggle.action();
+  await sleep(300);
+  const flvPath = recordPath;
+  assert(/\.flv$/.test(flvPath), "转封装前录成 .flv：" + flvPath);
+
+  files.set(flvPath, 5 * 1024 * 1024); // 假装录到了数据
+  toggle.action();
+  await sleep(1500);
+
+  assert(ffprobeCalls.length >= 2, "用 ffprobe 探测编码与首个关键帧");
+  assert(ffmpegCalls.length === 2, "转封装走两趟 ffmpeg（实际 " + ffmpegCalls.length + "）");
+
+  const p1 = ffmpegCalls[0] || [];
+  const p2 = ffmpegCalls[1] || [];
+  assert(p1.indexOf("mpegts") >= 0, "第一趟输出 MPEG-TS，强制从码流重建 avcC");
+  assert(p1.indexOf("h264_mp4toannexb") >= 0, "第一趟用 h264_mp4toannexb 转成 annexb");
+  assert(
+    p1.indexOf("-ss") >= 0 && p1[p1.indexOf("-ss") + 1] === "1.161",
+    "从首个关键帧起封装，丢掉 GOP 中间的坏帧"
+  );
+  assert(p2.indexOf("+faststart") >= 0, "第二趟带 +faststart（moov 前置）");
+  assert(p2.indexOf("-map_metadata") >= 0, "第二趟不继承源文件的垃圾元数据");
+  assert(/\.mp4$/.test(p2[p2.length - 1]), "第二趟输出 .mp4：" + p2[p2.length - 1]);
+  assert(
+    calls.some((c) => c[0] === "trash" && c[1] === flvPath),
+    "转封装成功后原文件进废纸篓"
+  );
+  assert(!files.has(flvPath.replace(/\.[^.\/]+$/, "") + ".remux.tmp.ts"), "中间 TS 已清理");
+  assert(
+    calls.some((c) => c[0] === "osd" && /已转封装为 MP4/.test(c[1])),
+    "转封装成功有 OSD 提示"
+  );
+
+  console.log("\n全部断言完成" + (process.exitCode ? "（有失败）" : "，通过"));
+  process.exit(process.exitCode || 0);
+})();

@@ -1,0 +1,38 @@
+{
+  "name": "Live Recorder",
+  "identifier": "com.jasun.iina-live-recorder",
+  "version": "1.0.0",
+  "ghVersion": 1,
+  "ghRepo": "jasun/iina-stream-recorder",
+  "description": "为直播流一键录制：边看边存、定时停止、断流自动续录、可选转封装 MP4。",
+  "author": {
+    "name": "jasun",
+    "url": "https://github.com/jasun/iina-stream-recorder"
+  },
+  "entry": "main.js",
+  "preferencesPage": "preferences.html",
+  "permissions": [
+    "show-osd",
+    "show-alert",
+    "video-overlay",
+    "file-system"
+  ],
+  "preferenceDefaults": {
+    "outputDir": "",
+    "filenameTemplate": "{title}_{date}-{time}",
+    "defaultDuration": 0,
+    "stopOnPause": true,
+    "showIndicator": true,
+    "autoResume": true,
+    "remuxToMp4": false,
+    "revealInFinder": true,
+    "ffmpegPath": "",
+    "autoStart": false
+  },
+  "localized": {
+    "zh-Hans": {
+      "name": "直播录制",
+      "description": "为直播流一键录制：边看边存、定时停止、断流自动续录、可选转封装 MP4。"
+    }
+  }
+}

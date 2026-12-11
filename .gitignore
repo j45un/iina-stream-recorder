@@ -1,0 +1,12 @@
+# 打包产物
+build/
+*.iinaplgz
+
+# 本机的插件开发软链 / 测试残留
+.tmp-probe/
+*.fixed.mp4
+.trash-*
+
+# 系统与工具
+.DS_Store
+.workbuddy-ai/

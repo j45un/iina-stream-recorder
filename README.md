@@ -1,0 +1,250 @@
+# Live Recorder — IINA 直播录制插件
+
+边看边录 IINA 里正在播放的直播流，不转码、不二次拉流。
+
+## 功能
+
+| 能力 | 说明 |
+| --- | --- |
+| 一键录制 | 菜单「插件 › 直播录制 › 开始录制直播」，或 `⌃⇧R` |
+| 原样落盘 | 走 mpv 的 `stream-record`，直接写 demuxer 收到的数据，不重新编码，CPU 几乎零开销 |
+| 自动命名 | `{title}_{date}-{time}.<源容器>`，标题取自 `media-title`，URL 会退化成「频道名 - 域名」 |
+| 定时停止 | 菜单里可选 30 / 60 / 120 分钟，或偏好里设默认时长 |
+| 暂停即收尾 | 直播暂停 3 秒后自动停止并保存（mpv 暂停就不再读数据，挂着只会让计时虚增）；3 秒内继续播放会取消 |
+| 悬浮指示层 | 录制时右上角显示 `● REC 00:12:34 · 128 MB` 小胶囊，停止即消失，不拦截鼠标 |
+| 断流续录 | 直播流换轨道或长时间无数据时 mpv 会自行停止写入，插件检测到后自动开新分段接上 |
+| 状态查询 | 菜单「录制状态」显示已录时长、当前文件大小、文件名 |
+| 可选转封装 | 结束后调 ffmpeg `-c copy` 转 MP4（经 MPEG-TS 重建参数集，保证 macOS 能预览），成功后原文件进废纸篓 |
+| 自动录制 | 打开判定为直播的网络地址时自动开录（默认关） |
+
+## 安装
+
+```bash
+./install.sh            # 开发模式：软链，改代码重启 IINA 即生效
+./install.sh --copy     # 正式安装：复制进插件目录
+./install.sh --uninstall
+```
+
+装完重启 IINA →「设置 › 插件」→ 启用 **Live Recorder**。偏好页在同一面板的 Preferences 标签。
+
+## 使用
+
+1. 用 IINA 打开直播地址（HLS / FLV / RTSP / 直链 TS 都行），正常播放。
+2. `⌃⇧R` 开始录制，OSD 提示文件名。
+3. 再按一次停止，文件写入保存目录并在 Finder 中显示。
+
+默认保存到 `~/Movies/IINA Recordings`，目录不可写时自动回退到插件数据目录，并在 OSD 里说明。
+
+## 输出容器为什么跟着源流走
+
+mpv 的 recorder 不解码也不转封装，它把 demuxer 收到的包直接交给 libavformat 写文件，**输出容器必须和源流一致**，否则写出来的是空文件或坏文件。
+
+所以插件不再提供「容器格式」选项，而是自动判断：
+
+| 源 | 扩展名 |
+| --- | --- |
+| HLS / MPEG-TS / RTSP | `.ts` |
+| FLV（抖音、B 站部分直播） | `.flv` |
+| MP4 / MOV 直链 | `.mp4` |
+| Matroska / WebM | `.mkv` |
+
+看到 `.flv` 说明源流本身就是 FLV，这是正确行为，不是 bug。想要 MP4 就在偏好里开「结束后转封装为 MP4」，插件会用 ffmpeg `-c copy` 无损转一次。
+
+## 转出来的 MP4 在 macOS 上没缩略图、空格预览打不开
+
+**症状**：文件在 IINA / VLC / ffmpeg 里播放完全正常，但 Finder 不显示缩略图，空格键预览报「无法打开 / 无法解码」，QuickTime Player 也打不开。
+
+**根因不是编码，是 `avcC` 里的参数集是错的。**
+
+MP4 的 `avcC` 盒子（H.264 解码器配置记录）里有一份 SPS/PPS 副本，播放器理论上应该照它建解码器。mpv 的 `stream-record` 写进容器的这份副本是**占位数据**：
+
+| | profile / compat | level_idc | 对应能力 |
+| --- | --- | --- | --- |
+| 坏文件里的 `avcC` | `42 00` | `0x0a` = **Level 1.0** | 最大 128×96 |
+| 真实码流 | `42 c0` | `0x1f` = **Level 3.1** | 720×1280 |
+
+差别在于容错度：
+
+- **ffmpeg / mpv** 忽略这份错误信息，改用码流里带内的 SPS 解码 → 播放正常，`ffmpeg -v error -i x.mp4 -f null -` 一个错误都不报。
+- **AVFoundation**（Finder 缩略图、Quick Look、QuickTime）严格按 `avcC` 建解码器 → 发现 SPS 声称只能解 Level 1.0 的 128×96，实际帧是 720×1280 → 直接 `Cannot Decode`。
+
+所以这不是「编码有问题」，而是**容器里的元数据撒谎**。
+
+**修法**：经 MPEG-TS 中转一次，逼 ffmpeg 从真实码流重建参数集：
+
+```bash
+# 第一趟：MP4/FLV → MPEG-TS（avcC 里的 NAL 转成 annexb，参数集随码流重新走一遍）
+ffmpeg -i in.flv -map 0:v:0 -map 0:a:0? -dn -sn -c copy \
+       -bsf:v h264_mp4toannexb -f mpegts tmp.ts
+# 第二趟：MPEG-TS → MP4（muxer 用带内 SPS 重新生成 avcC）
+ffmpeg -i tmp.ts -map 0:v:0 -map 0:a:0? -dn -sn -c copy \
+       -movflags +faststart -avoid_negative_ts make_zero out.mp4
+```
+
+全程 `-c copy`，不重新编码，画质无损，只是多读写一遍。插件已经这么做了。
+
+顺带修掉第二个问题：录制是从当前播放位置开始的，通常落在 GOP 中间，**开头那几帧 P 帧没有参考帧，解出来是花屏**——而缩略图取的正是开头。所以插件会先用 ffprobe 找到首个关键帧，从那里开始封装（超过 12 秒就不裁，避免丢太多内容）。
+
+**已有的坏文件不用重录**，直接原地修：
+
+```bash
+./fix-mp4.sh ~/Movies/IINA\ Recordings            # 批量生成 *.fixed.mp4，原文件不动
+./fix-mp4.sh 某个文件.mp4 --replace                # 修好后替换原文件
+./fix-mp4.sh ~/Movies/IINA\ Recordings --check     # 只检查哪些坏了（不改文件）
+```
+
+`--check` 和修复后的验证都走系统自己的 `/usr/bin/avconvert`（AVFoundation 同一条解码链路），解码前 3 秒能过就说明 Finder/Quick Look 能预览。
+
+## 悬浮指示层会不会被录进去？
+
+**不会。** 这不是靠「隐藏图层」实现的，而是录制机制本身决定的：
+
+`stream-record` 写的是 demuxer 收到的**原始数据包**，属于解复用层；悬浮层是渲染之后叠加在视频视图上的原生视图，两者根本不在同一条链路上。所以不止悬浮层，IINA 的 OSC、字幕、OSD、画中画边框，统统不会出现在录制文件里。
+
+换句话说：即使你把悬浮层关掉，录出来的文件也一模一样。它纯粹是给你自己看的状态提示。
+
+实现上：`overlay.loadFile("overlay.html")` + `overlay.setClickable(false)`，每 1 秒通过 `postMessage` 更新一次计时，每 3 秒 `stat` 一次文件大小。不可点击，鼠标事件全部穿透给播放器。
+
+注意 `overlay.loadFile()` 是**异步生效**的（见下方第 3 个坑），所以插件不会在 `loadFile` 后立刻 `show()`，而是在 4 秒窗口内每 250ms 重试一次，直到 webview 真正就绪。
+
+## 为什么用 `stream-record` 而不是 ffmpeg
+
+播放器已经把流拉下来了，鉴权 Cookie、解析后的 manifest、选中的码率都在 mpv 手里。再起一个 ffmpeg 去拉同一个地址，等于二次请求、可能 403、还会从直播边缘重新开始。`stream-record` 写的就是播放器正在读的那份数据，起点就是当前播放位置。
+
+实现上就是把 mpv 的 `stream-record` 属性设成一个文件路径：
+
+```js
+mpv.set("stream-record", "/path/to/out.ts"); // 开始
+mpv.set("stream-record", "");                // 停止（mpv 销毁 recorder 并关闭文件）
+```
+
+mpv 源码 `demux/demux.c` 的 `update_opts()` 里对 `record_file` 做新旧值比较，变了就销毁旧 recorder、按新路径重开——所以运行中切换路径等于「换文件继续录」，这也是断流续录的实现方式。
+
+## 已知限制
+
+- **输出格式必须和源流一致**。插件已强制自动判断，不提供覆盖选项；选错容器会写不出数据，看门狗会在 12 秒后报错停止。
+- **转 MP4 要多读写一遍**。因为要经 MPEG-TS 重建参数集，比单趟 copy 慢一倍左右，但换来的是 macOS 原生可预览。不喜欢就在偏好里关掉「结束后转封装」。
+- **暂停会收尾**。mpv 暂停后不再读取数据，录制器写不出东西，继续挂着只会让已录时长虚增。插件在暂停 3 秒后自动停止并保存，3 秒内继续播放则取消。只对判定为直播的网络流生效（网络资源且时长未知）；本地文件或点播暂停不会停录。偏好里可以关掉这个行为。
+- **录制中拖动进度条会破坏文件**。mpv 文档明确：seek 到缓存外会在输出里留下跳变。直播流本身不可 seek，影响有限。
+- **切台/换文件会先收尾**。插件监听 `file-loaded` 和 `end-file`，自动停止并保存上一段，不会把两个流写进同一个文件。
+- **App Store 版 IINA 受沙盒限制**，可能写不进 `~/Movies`；插件会自动回退到 `@data` 目录。要录到任意位置，用官网直装版。
+- **菜单项不就地改写**。多开时 IINA 会释放非活动窗口的菜单项，插件改为「整表重建」来规避（见下面第 4 个坑）。副作用是每次开始/停止录制会重建一次 Plugins 菜单，视觉上无感。
+
+## 五个 IINA API 的坑（写插件时踩过）
+
+**1. `iina.file.delete()` 只能删 `@tmp` 和 `@data` 里的文件。**
+源码里对其它路径直接抛错：`file.delete can only be called for @tmp and @data files.`。所以不能用「写一个探针文件再删掉」来判断目录是否可写——删不掉会被当成不可写，录制就静默落到插件数据目录去了。现在改用 `/bin/test -w`，零副作用。
+
+**2. 运行中的插件实例可能读不到设置页刚写入的偏好。**
+IINA 把偏好放在 `JavascriptPlugin` 的内存字典里，设置页写的是同一个字典，但插件实例偶尔会拿到一份不含新键的旧快照。插件的 `pref()` 因此加了兜底：内存里取不到时，直接读 `.preferences/<identifier>.plist`（1 秒缓存），保证改完设置立刻生效。
+
+**3. `overlay.loadFile()` 之后不能立刻 `show()` / `postMessage()`。**
+`JavascriptAPIOverlay.loadFile()` 把 `overlayViewLoaded = true` 放在 `DispatchQueue.main.async` 里，而 `show()`、`hide()`、`postMessage()`、`onMessage()` 全部以 `guard pluginInstance.overlayViewLoaded` 开头，标志为 false 时**静默返回、不报错**。插件 JS 又跑在后台串行队列上，所以同一个同步轮里连着写的
+
+```js
+overlay.loadFile("overlay.html");
+overlay.show();                    // 被丢弃
+overlay.postMessage("state", {});  // 被丢弃
+```
+
+后两句一定失效——表现就是「悬浮层设了但看不见，日志里啥也没有」。正确做法是只发一次 `loadFile`，把 `show()`/`postMessage()` 推迟到 `iina.plugin-overlay-loaded` 事件（由 `PluginOverlayView.didFinish` 发出），并保留一段重试窗口兜底。
+
+**另外**：`permissions` 是插件**加载时**从 `Info.json` 读的。给已装插件新增 `video-overlay` 权限后必须重启 IINA，否则 `loadFile()` 会抛 `overlay API called without permission.`（现在插件会 OSD 提示这一点）。
+
+**4. 多开 IINA 时，创建后再改写菜单项会让整个 App `abort()`。**
+
+症状：开两个窗口，切一下窗口再换台/换片，IINA 直接闪退（SIGABRT），崩溃日志里是：
+
+```
+PlayerCore.fileLoaded → EventController.emit → JavascriptPluginMenuItem.selected.setter
+→ swift_abortRetainUnowned → abort()
+```
+
+机制在 IINA 源码里：
+
+```swift
+// JavascriptPluginMenuItem.swift
+unowned var nsMenuItem: NSMenuItem?      // 非可选 unowned，对象一释放就是悬垂指针
+
+// MenuController.swift
+func updatePluginMenu() {
+  pluginMenu.removeAllItems()            // ← 全 App 只有一个 Plugins 菜单，先把旧的清空
+  for instance in PlayerCore.active.plugins { ... }   // ← 只重建「当前活动窗口」的插件项
+}
+
+// PlayerWindowController.swift
+func windowDidBecomeMain(_:) { ...; updatePluginMenu() }   // ← 每次切窗口都会触发
+```
+
+所以切窗口时，**非活动窗口的 `NSMenuItem` 全部被释放**，而它的 `JavascriptPluginMenuItem` 还拿着 `unowned` 引用。之后那个窗口再加载文件、开始/停止录制，只要往 `.title` / `.selected` / `.enabled` 写一次，就是 use-after-free，Swift 直接 `abort()`——JS 的 `try/catch` 拦不住，因为那是进程级 abort。
+
+这是 IINA 的设计缺陷（`unowned` + 只重建活动窗口），但插件能规避：**菜单项创建之后一律不再改写，需要变化就整表重建**。
+
+```js
+// 不要这样
+item.title = "停止录制并保存";
+
+// 这样
+menu.removeAllItems();
+buildMenuItems();   // 全新对象，没有悬垂 unowned
+menu.forceUpdate(); // 让 IINA 重新读取；不是活动窗口时它会在切回来时自动补上
+```
+
+代价是每次状态变化重建一次菜单（几毫秒），换来的是多开不崩。
+
+**5. 插件入口里绝不能调 `menu.forceUpdate()`——会让 IINA 一启动就崩。**
+
+`JavascriptAPIMenu.forceUpdate()` 走 `Utility.executeOnMainThread`，而这个方法**在主线程上是同步执行**的：
+
+```swift
+static func executeOnMainThread<T>(block: () -> T) -> T {
+  if Thread.isMainThread { return block() }
+  else { return DispatchQueue.main.sync { block() } }
+}
+```
+
+插件入口（`main.js` 顶层代码）是在 `dispatch_once` 里被求值的：
+
+```
+AppDelegate.applicationDidFinishLaunching
+→ PlayerCore.createPlayerCore()      ← dispatch_once
+→ loadPlugins → JavascriptPluginInstance.init → evaluateFile(main.js)
+```
+
+于是 `forceUpdate()` → `updatePluginMenu()` → `PlayerCore.active` 的 once-token → **重入同一个 `dispatch_once`**：
+
+```
+BUG IN CLIENT OF LIBDISPATCH: trying to lock recursively
+→ SIGTRAP / Trace/BPT trap
+```
+
+表现就是双击 IINA 图标、窗口还没出来就闪退，反复启动反复崩。
+
+规矩：**入口只往 `menuItems` 里塞 item，不要求刷新**。IINA 自己在 `windowDidBecomeMain` 里建菜单。本插件用一个 `menuBooted` 标志，启动 1 秒后才允许调 `forceUpdate()`。
+
+## 目录结构
+
+```
+LiveRecorder.iinaplugin/
+  Info.json            # 元数据、权限、偏好默认值
+  main.js              # 全部逻辑（无构建步骤，纯 ES6）
+  overlay.html         # 录制中的悬浮指示层（不可点击）
+  preferences.html     # 偏好页，手写绑定（不依赖 data-pref-key 的隐式行为）
+tests/simulate.js      # mock iina 对象跑主链路，node tests/simulate.js
+install.sh             # 安装 / 卸载
+fix-mp4.sh             # 修复已录好的、macOS 无法预览的 MP4
+```
+
+## 开发
+
+```bash
+node --check LiveRecorder.iinaplugin/main.js
+node tests/simulate.js
+./install.sh && open -a IINA
+```
+
+调试看 IINA 的「窗口 › 日志查看器」，子系统选 `player<id> - Live Recorder`；1.4.0+ 还可以用「插件 › 开发者工具」在插件上下文里跑 JS。
+
+## 权限说明
+
+`show-osd`、`show-alert`、`video-overlay`、`file-system`。没有 `network-request`——插件自己不联网，网络全由 mpv 负责。

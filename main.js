@@ -1,0 +1,1198 @@
+// Live Recorder — IINA plugin
+// Records the currently playing (live) stream using mpv's runtime `stream-record`
+// property, which writes the demuxed packets straight to disk without re-encoding.
+//
+// Why not ffmpeg on the URL? The player may already hold auth cookies / a resolved
+// manifest; re-opening the URL in a second process is fragile and duplicates traffic.
+// mpv's own recorder keeps writing exactly the bytes the player is reading.
+
+const { core, event, mpv, menu, utils, file, preferences, overlay } = iina;
+const log = iina.console;
+
+const REC_PROP = "stream-record";
+const WATCHDOG_INTERVAL = 5000; // ms
+const FIRST_DATA_TIMEOUT = 12; // seconds before we call it a failure
+const STALL_SECONDS = 45; // no growth while playing => restart segment
+const PAUSE_STOP_DELAY = 3000; // grace period before auto-stopping on pause
+
+const state = {
+  active: false,
+  starting: false,
+  stopping: false,
+  path: null,
+  dir: null,
+  segments: [],
+  sessionStartedAt: 0,
+  segmentStartedAt: 0,
+  lastSize: 0,
+  displaySize: 0,
+  lastGrowthAt: 0,
+  durationLimit: 0, // seconds, 0 = unlimited
+  durationExplicit: false,
+  autoStopTimer: null,
+  pauseTimer: null,
+  watchdogTimer: null,
+  tickTimer: null,
+  tickCount: 0,
+  overlayRequested: false, // overlay.loadFile() has been issued
+  overlayLoaded: false, // the overlay webview finished loading
+  overlayWantVisible: false, // recording wants the badge on screen
+  overlayRetryTimer: null,
+  overlayWarned: false,
+  pauseWarned: false,
+};
+
+/* ------------------------------------------------------------------ *
+ * Small helpers
+ * ------------------------------------------------------------------ */
+
+function pad(n) {
+  return (n < 10 ? "0" : "") + n;
+}
+
+/* ------------------------------------------------------------------ *
+ * Preferences
+ *
+ * IINA hands plugins an in-memory preference dictionary. In practice a
+ * player instance can miss values written from the settings page, so we
+ * fall back to the persisted plist on disk. The plist is authoritative
+ * for anything the plugin instance reports as undefined/empty.
+ * ------------------------------------------------------------------ */
+
+const PLUGIN_ID = "com.jasun.iina-live-recorder";
+let diskPrefsCache = { at: 0, data: null };
+
+function decodeXml(s) {
+  return String(s)
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, "&");
+}
+
+function parsePlist(xml) {
+  const out = {};
+  const re =
+    /<key>([^<]+)<\/key>\s*(?:<string>([\s\S]*?)<\/string>|<true\/>|<false\/>|<integer>([^<]*)<\/integer>|<real>([^<]*)<\/real>)/g;
+  let m;
+  while ((m = re.exec(xml)) !== null) {
+    const key = m[1];
+    if (m[2] !== undefined) out[key] = decodeXml(m[2]);
+    else if (m[3] !== undefined) out[key] = parseInt(m[3], 10);
+    else if (m[4] !== undefined) out[key] = parseFloat(m[4]);
+    else out[key] = m[0].indexOf("<true/>") >= 0;
+  }
+  return out;
+}
+
+function readDiskPrefs() {
+  try {
+    // NOTE: must be "@data/" — IINA only recognises the prefix with the slash.
+    const dataDir = utils.resolvePath("@data/");
+    if (!dataDir) return null;
+    // .../plugins/.data/<identifier>  ->  .../plugins/.preferences/<identifier>.plist
+    const root = String(dataDir)
+      .replace(/\/+$/, "")
+      .replace(/\/\.data\/[^\/]+$/, "");
+    const p = root + "/.preferences/" + PLUGIN_ID + ".plist";
+    if (!file.exists(p)) return null;
+    return parsePlist(String(file.read(p, {}) || ""));
+  } catch (e) {
+    log.warn("cannot read persisted preferences: " + e);
+    return null;
+  }
+}
+
+function diskPrefs() {
+  const now = Date.now();
+  if (now - diskPrefsCache.at < 1000) return diskPrefsCache.data;
+  diskPrefsCache.at = now;
+  diskPrefsCache.data = readDiskPrefs();
+  return diskPrefsCache.data;
+}
+
+function pref(key, fallback) {
+  let v;
+  try {
+    v = preferences.get(key);
+  } catch (e) {
+    v = undefined;
+  }
+  const empty = v === undefined || v === null || (typeof fallback === "string" && v === "");
+  if (empty) {
+    const disk = diskPrefs();
+    if (disk && disk[key] !== undefined) v = disk[key];
+  }
+  if (v === undefined || v === null) return fallback;
+  if (typeof fallback === "string" && v === "") return fallback;
+  return v;
+}
+
+function expand(p) {
+  try {
+    return utils.resolvePath(p);
+  } catch (e) {
+    return p;
+  }
+}
+
+function basename(p) {
+  const i = String(p || "").lastIndexOf("/");
+  return i >= 0 ? String(p).slice(i + 1) : String(p || "");
+}
+
+function sanitize(s, max) {
+  const cleaned = String(s || "")
+    .replace(/[\u0000-\u001f\u007f]/g, "")
+    .replace(/[\/\\:*?"<>|]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^[.\-]+/, "")
+    .slice(0, max || 80)
+    .trim();
+  return cleaned || "recording";
+}
+
+function formatDuration(sec) {
+  const s = Math.max(0, Math.floor(sec));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  return (h > 0 ? pad(h) + ":" : "") + pad(m) + ":" + pad(r);
+}
+
+function formatBytes(n) {
+  if (!n || n < 0) return "0 B";
+  if (n < 1024) return n + " B";
+  const units = ["KB", "MB", "GB", "TB"];
+  let v = n / 1024;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return (v >= 100 ? v.toFixed(0) : v.toFixed(1)) + " " + units[i];
+}
+
+function sleep(ms) {
+  return new Promise(function (resolve) {
+    setTimeout(resolve, ms);
+  });
+}
+
+function osd(msg) {
+  try {
+    core.osd(msg);
+  } catch (e) {
+    log.warn("osd failed: " + e);
+  }
+}
+
+function alert(msg) {
+  try {
+    utils.ask(msg);
+  } catch (e) {
+    log.warn("alert failed: " + e);
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * Titles & file names
+ * ------------------------------------------------------------------ */
+
+function titleFromUrl(u) {
+  const m = /^[a-z][a-z0-9+.\-]*:\/\/([^\/?#]+)(\/[^?#]*)?/i.exec(String(u || ""));
+  if (!m) return "";
+  const host = m[1].replace(/^www\./i, "");
+  const segs = (m[2] || "").split("/").filter(Boolean);
+  const last = segs.length ? segs[segs.length - 1] : "";
+  const stem = last.replace(/\.[a-z0-9]{1,5}$/i, "");
+  return stem ? stem + " - " + host : host;
+}
+
+function hostOf(u) {
+  const m = /^[a-z][a-z0-9+.\-]*:\/\/([^\/?#]+)/i.exec(String(u || ""));
+  return m ? m[1].replace(/^www\./i, "") : "stream";
+}
+
+function displayTitle() {
+  let t = "";
+  try {
+    t = mpv.getString("media-title") || "";
+  } catch (e) {
+    t = "";
+  }
+  if (!t) t = core.status.title || "";
+  if (!t) t = core.status.url || "";
+  if (/^[a-z][a-z0-9+.\-]*:\/\//i.test(t)) t = titleFromUrl(t) || "stream";
+  return sanitize(t, 80);
+}
+
+function dateTokens(d) {
+  return {
+    date: "" + d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()),
+    time: "" + pad(d.getHours()) + pad(d.getMinutes()) + pad(d.getSeconds()),
+  };
+}
+
+function buildFilename(ext) {
+  const tpl = String(pref("filenameTemplate", "{title}_{date}-{time}"));
+  const t = dateTokens(new Date());
+  const name = tpl
+    .replace(/\{title\}/g, displayTitle())
+    .replace(/\{date\}/g, t.date)
+    .replace(/\{time\}/g, t.time)
+    .replace(/\{host\}/g, hostOf(core.status.url));
+  return sanitize(name, 120) + "." + ext;
+}
+
+function uniquePath(dir, name) {
+  const dot = name.lastIndexOf(".");
+  const stem = dot > 0 ? name.slice(0, dot) : name;
+  const ext = dot > 0 ? name.slice(dot) : "";
+  let p = dir + "/" + name;
+  let i = 2;
+  while (file.exists(p) && i < 1000) {
+    p = dir + "/" + stem + "-" + i + ext;
+    i++;
+  }
+  return p;
+}
+
+// mpv's recorder writes raw packets through libavformat, so the output
+// container must match the source. Never let the user force a different one:
+// a mismatched extension produces a broken or empty file.
+function pickExtension() {
+  let fmt = "";
+  try {
+    fmt = String(mpv.getString("file-format") || "").toLowerCase();
+  } catch (e) {
+    fmt = "";
+  }
+  const url = String(core.status.url || "").toLowerCase();
+
+  if (fmt.indexOf("mpegts") >= 0 || fmt.indexOf("hls") >= 0) return "ts";
+  if (fmt.indexOf("matroska") >= 0 || fmt.indexOf("webm") >= 0) return "mkv";
+  if (fmt.indexOf("mp4") >= 0 || fmt.indexOf("mov") >= 0) return "mp4";
+  if (fmt.indexOf("flv") >= 0) return "flv";
+
+  if (/\.m3u8(\?|$)/.test(url) || /\.ts(\?|$)/.test(url)) return "ts";
+  if (/\.flv(\?|$)/.test(url)) return "flv";
+  if (/\.mp4(\?|$)/.test(url)) return "mp4";
+
+  return "ts";
+}
+
+/* ------------------------------------------------------------------ *
+ * Output directory
+ * ------------------------------------------------------------------ */
+
+async function ensureDir(dir) {
+  if (file.exists(dir)) return true;
+  try {
+    const r = await utils.exec("/bin/mkdir", ["-p", dir]);
+    return r.status === 0 || file.exists(dir);
+  } catch (e) {
+    log.warn("mkdir failed for " + dir + ": " + e);
+    return false;
+  }
+}
+
+// NOTE: iina.file.delete() only works for @tmp and @data paths — it throws for
+// anything else ("file.delete can only be called for @tmp and @data files").
+// Testing writability with write+delete therefore always failed for user
+// folders, which silently pushed recordings into the plugin data directory.
+// `/bin/test -w` has no side effects at all.
+async function isWritable(dir) {
+  try {
+    const r = await utils.exec("/bin/test", ["-w", dir]);
+    return r.status === 0;
+  } catch (e) {
+    return false;
+  }
+}
+
+async function resolveOutputDir() {
+  const configured = String(pref("outputDir", "") || "").trim();
+  const wanted = configured ? expand(configured) : "";
+  const candidates = [];
+  if (wanted) candidates.push(wanted);
+  candidates.push(expand("~/Movies/IINA Recordings"));
+  candidates.push(expand("@data/recordings"));
+
+  for (let i = 0; i < candidates.length; i++) {
+    const dir = candidates[i];
+    try {
+      if (!file.exists(dir)) await ensureDir(dir);
+      if (file.exists(dir) && (await isWritable(dir))) {
+        if (wanted && dir !== wanted) {
+          osd("无法写入 " + wanted + "，本次改存到 " + dir);
+        }
+        return dir;
+      }
+      log.warn("output dir not usable: " + dir);
+    } catch (e) {
+      log.warn("output dir rejected: " + dir + " (" + e + ")");
+    }
+  }
+  return null;
+}
+
+async function getFileSize(p) {
+  try {
+    const r = await utils.exec("/usr/bin/stat", ["-f", "%z", p]);
+    if (r.status !== 0) return -1;
+    const n = parseInt(String(r.stdout || "").trim(), 10);
+    return isNaN(n) ? -1 : n;
+  } catch (e) {
+    return -1;
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * Recording indicator (overlay)
+ *
+ * This is a native view drawn on top of the video, so it never reaches the
+ * recorded file: stream-record copies demuxer packets, not rendered frames.
+ * The overlay is non-interactive; clicks fall through to the player.
+ * ------------------------------------------------------------------ */
+
+const OVERLAY_RETRY_WINDOW = 4000; // ms — how long we keep retrying after loadFile
+const OVERLAY_RETRY_STEP = 250; // ms
+
+function overlaySupported() {
+  return !!(overlay && overlay.loadFile && overlay.show && overlay.postMessage);
+}
+
+function indicatorEnabled() {
+  try {
+    return pref("showIndicator", true) !== false;
+  } catch (e) {
+    return true;
+  }
+}
+
+// overlay.loadFile() throws (IINA sets a JS exception) when the plugin is missing the
+// `video-overlay` permission — which happens whenever Info.json gained the permission
+// after the running instance was loaded. Say so once instead of failing silently.
+function overlayUnavailable(msg) {
+  if (state.overlayWarned) return;
+  state.overlayWarned = true;
+  log.warn("overlay unavailable: " + msg);
+  osd(msg);
+}
+
+// IINA only flips its internal `overlayViewLoaded` flag inside DispatchQueue.main.async
+// (JavascriptAPIOverlay.loadFile), and every other overlay method bails out while that
+// flag is false. Plugin JS runs on a background serial queue, so calling
+// loadFile -> show -> postMessage in one turn always loses the last two calls — the
+// badge never receives a state message and stays invisible. So: issue the load exactly
+// once, then keep retrying paint until the webview is actually ready.
+function requestOverlay() {
+  if (!overlaySupported() || !indicatorEnabled()) return false;
+  if (state.overlayRequested) return true;
+  try {
+    overlay.loadFile("overlay.html");
+  } catch (e) {
+    overlayUnavailable("悬浮指示层不可用，请重启 IINA 后重试（录制不受影响）");
+    return false;
+  }
+  state.overlayRequested = true;
+  state.overlayLoaded = false;
+  try {
+    overlay.setClickable(false); // clicks fall through to the player
+  } catch (e) {
+    /* ignore */
+  }
+  return true;
+}
+
+function pushOverlayState() {
+  if (!overlaySupported() || !state.overlayRequested) return;
+  const seconds = state.active ? (Date.now() - state.sessionStartedAt) / 1000 : 0;
+  try {
+    overlay.postMessage("state", {
+      recording: !!state.active,
+      seconds: seconds,
+      elapsed: formatDuration(seconds),
+      size: formatBytes(state.displaySize),
+    });
+  } catch (e) {
+    log.warn("overlay postMessage failed: " + e);
+  }
+}
+
+function stopOverlayRetry() {
+  if (state.overlayRetryTimer) {
+    clearInterval(state.overlayRetryTimer);
+    state.overlayRetryTimer = null;
+  }
+}
+
+function paintOverlay() {
+  if (!state.overlayWantVisible) return;
+  try {
+    overlay.show();
+  } catch (e) {
+    return; // not ready yet, the retry loop will try again
+  }
+  pushOverlayState();
+}
+
+function showOverlay() {
+  if (!requestOverlay()) return;
+  state.overlayWantVisible = true;
+  paintOverlay();
+
+  stopOverlayRetry();
+  const deadline = Date.now() + OVERLAY_RETRY_WINDOW;
+  state.overlayRetryTimer = setInterval(function () {
+    if (!state.overlayWantVisible) {
+      stopOverlayRetry();
+      return;
+    }
+    if (Date.now() > deadline) {
+      stopOverlayRetry();
+      if (!state.overlayLoaded) {
+        overlayUnavailable("悬浮指示层可能未显示（录制不受影响）");
+      }
+      return;
+    }
+    paintOverlay();
+  }, OVERLAY_RETRY_STEP);
+}
+
+function hideOverlay() {
+  state.overlayWantVisible = false;
+  stopOverlayRetry();
+  if (!overlaySupported() || !state.overlayRequested) return;
+  try {
+    overlay.hide();
+  } catch (e) {
+    /* ignore */
+  }
+}
+
+// Emitted by IINA once the overlay webview finished loading (PluginOverlayView.didFinish).
+// The event is player-scoped, so it can also come from another plugin's overlay — it is
+// only used as a fast path here; the retry loop above is what guarantees delivery.
+function handleOverlayLoaded() {
+  if (!state.overlayRequested) return;
+  state.overlayLoaded = true;
+  try {
+    overlay.setClickable(false);
+  } catch (e) {
+    /* ignore */
+  }
+  if (state.overlayWantVisible) paintOverlay();
+}
+
+async function refreshDisplaySize() {
+  if (!state.active || !state.path) return;
+  const size = await getFileSize(state.path);
+  if (size > 0) state.displaySize = size;
+}
+
+function startTicker() {
+  stopTicker();
+  state.tickCount = 0;
+  state.tickTimer = setInterval(function () {
+    if (!state.active) return;
+    state.tickCount++;
+    if (state.tickCount % 3 === 0) refreshDisplaySize();
+    // paintOverlay is idempotent (show() only clears isHidden), so re-asserting it
+    // every second both delivers the elapsed/size update and heals the badge if the
+    // webview finished loading late.
+    paintOverlay();
+  }, 1000);
+}
+
+function stopTicker() {
+  if (state.tickTimer) {
+    clearInterval(state.tickTimer);
+    state.tickTimer = null;
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * Recording lifecycle
+ * ------------------------------------------------------------------ */
+
+function setRecordPath(p) {
+  try {
+    mpv.set(REC_PROP, p);
+  } catch (e) {
+    log.error("failed to set " + REC_PROP + ": " + e);
+    return false;
+  }
+  return true;
+}
+
+async function startRecording(reason) {
+  if (state.active || state.starting) return;
+  if (state.stopping) {
+    osd("正在保存上一段录制，请稍候再开始");
+    return;
+  }
+  state.starting = true;
+  try {
+    if (core.status.idle) {
+      osd("没有正在播放的内容");
+      return;
+    }
+
+    const dir = await resolveOutputDir();
+    if (!dir) {
+      alert("找不到可写的录制目录。请在插件偏好里设置一个保存位置。");
+      return;
+    }
+    state.dir = dir;
+
+    const path = uniquePath(dir, buildFilename(pickExtension()));
+    if (!setRecordPath(path)) {
+      osd("录制启动失败：无法设置录制路径");
+      return;
+    }
+
+    const applied = String(mpv.getString(REC_PROP) || "");
+    if (applied && applied !== path) {
+      log.warn("mpv reports a different record path: " + applied);
+    }
+
+    state.active = true;
+    state.stopping = false;
+    state.path = path;
+    state.segments = [path];
+    state.sessionStartedAt = Date.now();
+    state.segmentStartedAt = Date.now();
+    state.lastSize = 0;
+    state.displaySize = 0;
+    state.lastGrowthAt = Date.now();
+    state.pauseWarned = false;
+    clearPauseTimer();
+
+    const limitFromPref = Number(pref("defaultDuration", 0)) * 60;
+    const limit = state.durationExplicit ? state.durationLimit : limitFromPref;
+    state.durationLimit = limit > 0 ? limit : 0;
+    if (limit > 0) scheduleAutoStop(limit);
+    else clearAutoStop();
+
+    startWatchdog();
+    rebuildMenu();
+    showOverlay();
+    startTicker();
+
+    osd("开始录制：" + basename(path));
+    log.log("recording to " + path + (reason ? " (" + reason + ")" : ""));
+  } finally {
+    state.starting = false;
+  }
+}
+
+function scheduleAutoStop(seconds) {
+  clearAutoStop();
+  state.durationLimit = seconds;
+  state.autoStopTimer = setTimeout(function () {
+    state.autoStopTimer = null;
+    osd("已到定时时长，正在停止录制");
+    stopRecording("time-limit");
+  }, seconds * 1000);
+}
+
+function clearAutoStop() {
+  if (state.autoStopTimer) {
+    clearTimeout(state.autoStopTimer);
+    state.autoStopTimer = null;
+  }
+}
+
+function clearPauseTimer() {
+  if (state.pauseTimer) {
+    clearTimeout(state.pauseTimer);
+    state.pauseTimer = null;
+  }
+}
+
+// A network resource with no known duration is treated as a live stream.
+function looksLive() {
+  if (!core.status.isNetworkResource) return false;
+  const duration = core.status.duration;
+  return !duration || !isFinite(duration) || duration <= 0;
+}
+
+function handlePauseChanged() {
+  if (!state.active) return;
+
+  if (core.status.paused) {
+    // A paused mpv stops reading, so the recorder writes nothing. Keeping the
+    // session "recording" only inflates the elapsed time, so finish the file.
+    if (!pref("stopOnPause", true) || !looksLive()) {
+      if (!state.pauseWarned) {
+        state.pauseWarned = true;
+        osd("播放已暂停，录制会随之暂停（mpv 只在读取数据时写入）");
+      }
+      return;
+    }
+
+    clearPauseTimer();
+    osd("已暂停，3 秒后自动停止并保存（继续播放可取消）");
+    state.pauseTimer = setTimeout(function () {
+      state.pauseTimer = null;
+      if (!state.active || !core.status.paused) return;
+      stopRecording("paused");
+    }, PAUSE_STOP_DELAY);
+    return;
+  }
+
+  if (state.pauseTimer) {
+    clearPauseTimer();
+    osd("已继续播放，录制继续");
+  }
+  state.pauseWarned = false;
+}
+
+async function stopRecording(reason, silent) {
+  if (!state.active || state.stopping) return;
+  state.stopping = true;
+  state.active = false;
+
+  stopWatchdog();
+  stopTicker();
+  clearAutoStop();
+  clearPauseTimer();
+
+  const segments = state.segments.slice();
+  const lastPath = state.path;
+
+  try {
+    mpv.set(REC_PROP, "");
+  } catch (e) {
+    log.warn("failed to clear " + REC_PROP + ": " + e);
+  }
+
+  state.path = null;
+  state.segments = [];
+  state.durationLimit = 0;
+  state.durationExplicit = false;
+  rebuildMenu();
+  hideOverlay();
+
+  await sleep(400);
+
+  let total = 0;
+  let largest = null;
+  let largestSize = -1;
+  for (let i = 0; i < segments.length; i++) {
+    const size = await getFileSize(segments[i]);
+    if (size > 0) total += size;
+    if (size > largestSize) {
+      largestSize = size;
+      largest = segments[i];
+    }
+  }
+
+  const elapsed = (Date.now() - state.sessionStartedAt) / 1000;
+
+  if (!largest || largestSize <= 0) {
+    if (!silent) {
+      osd("录制未产生数据：该流可能不支持直接录制");
+      log.error("no data written for " + (lastPath || "(unknown)") + " reason=" + reason);
+    }
+  } else {
+    if (!silent) {
+      const parts = segments.length > 1 ? "（" + segments.length + " 段）" : "";
+      osd(
+        "录制结束：" +
+          basename(largest) +
+          parts +
+          " · " +
+          formatBytes(total) +
+          " · " +
+          formatDuration(elapsed)
+      );
+    }
+    if (pref("remuxToMp4", false)) await remux(largest);
+    if (pref("revealInFinder", true)) {
+      try {
+        file.showInFinder(largest);
+      } catch (e) {
+        /* ignore */
+      }
+    }
+  }
+
+  state.stopping = false;
+}
+
+async function restartSegment() {
+  if (!state.active) return;
+  const dir = state.dir || (await resolveOutputDir());
+  if (!dir) return;
+  const path = uniquePath(dir, buildFilename(pickExtension()));
+  if (!setRecordPath(path)) return;
+
+  state.path = path;
+  state.segments.push(path);
+  state.segmentStartedAt = Date.now();
+  state.lastSize = 0;
+  state.displaySize = 0;
+  state.lastGrowthAt = Date.now();
+
+  osd("录制中断，已开始新分段：" + basename(path));
+  log.warn("restarted recording into " + path);
+}
+
+function startWatchdog() {
+  stopWatchdog();
+  state.watchdogTimer = setInterval(function () {
+    watchdogTick();
+  }, WATCHDOG_INTERVAL);
+}
+
+function stopWatchdog() {
+  if (state.watchdogTimer) {
+    clearInterval(state.watchdogTimer);
+    state.watchdogTimer = null;
+  }
+}
+
+async function watchdogTick() {
+  if (!state.active || !state.path) return;
+  const size = await getFileSize(state.path);
+  if (size < 0) return; // stat failed — stay quiet
+
+  if (size > state.lastSize) {
+    state.lastSize = size;
+    state.lastGrowthAt = Date.now();
+    return;
+  }
+
+  const segmentAge = (Date.now() - state.segmentStartedAt) / 1000;
+  if (state.lastSize === 0 && segmentAge > FIRST_DATA_TIMEOUT) {
+    log.error("no data after " + Math.round(segmentAge) + "s, aborting");
+    osd("录制没有写出任何数据，已停止。请检查保存目录权限或换一个容器格式。");
+    await stopRecording("no-data", true);
+    return;
+  }
+
+  const stalled = (Date.now() - state.lastGrowthAt) / 1000;
+  const paused = core.status.paused;
+  if (stalled > STALL_SECONDS && !paused && pref("autoResume", true)) {
+    log.warn("no growth for " + Math.round(stalled) + "s, restarting segment");
+    await restartSegment();
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * Optional remux
+ * ------------------------------------------------------------------ */
+
+function resolveFfmpeg() {
+  const configured = String(pref("ffmpegPath", "") || "").trim();
+  const candidates = [];
+  if (configured) candidates.push(expand(configured));
+  candidates.push("ffmpeg");
+  candidates.push("/opt/homebrew/bin/ffmpeg");
+  candidates.push("/usr/local/bin/ffmpeg");
+  candidates.push("/usr/bin/ffmpeg");
+
+  for (let i = 0; i < candidates.length; i++) {
+    try {
+      if (utils.fileInPath(candidates[i])) return candidates[i];
+    } catch (e) {
+      /* ignore */
+    }
+  }
+  return null;
+}
+
+// ffprobe ships next to ffmpeg; it is only used to decide the bitstream filter and
+// whether the file starts mid-GOP, so a missing probe is not fatal.
+function resolveFfprobe(ff) {
+  const sibling = String(ff).replace(/ffmpeg([^\/]*)$/, "ffprobe$1");
+  const candidates = [];
+  if (sibling !== ff) candidates.push(sibling);
+  candidates.push("ffprobe");
+  candidates.push("/opt/homebrew/bin/ffprobe");
+  candidates.push("/usr/local/bin/ffprobe");
+  for (let i = 0; i < candidates.length; i++) {
+    try {
+      if (utils.fileInPath(candidates[i])) return candidates[i];
+    } catch (e) {
+      /* ignore */
+    }
+  }
+  return null;
+}
+
+async function probeStdout(probe, args) {
+  try {
+    const r = await utils.exec(probe, args);
+    if (!r || r.status !== 0) return "";
+    return String(r.stdout || "");
+  } catch (e) {
+    return "";
+  }
+}
+
+async function probeVideoCodec(probe, src) {
+  const out = await probeStdout(probe, [
+    "-hide_banner",
+    "-v",
+    "error",
+    "-select_streams",
+    "v:0",
+    "-show_entries",
+    "stream=codec_name",
+    "-of",
+    "default=nw=1:nk=1",
+    src,
+  ]);
+  const first = out.split("\n")[0] || "";
+  return first.trim();
+}
+
+// The recorder starts at the current playback position, which is usually mid-GOP, so
+// the first packets are P-frames referencing a keyframe that was never written. Those
+// frames decode to garbage — and they are the frames macOS grabs for the thumbnail.
+async function probeFirstKeyframe(probe, src) {
+  const out = await probeStdout(probe, [
+    "-hide_banner",
+    "-v",
+    "error",
+    "-select_streams",
+    "v:0",
+    "-show_entries",
+    "packet=pts_time,flags",
+    "-of",
+    "csv=p=0",
+    "-read_intervals",
+    "%+#600",
+    src,
+  ]);
+  const lines = out.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const parts = lines[i].split(",");
+    if (parts.length < 2 || parts[1].indexOf("K") < 0) continue;
+    const t = parseFloat(parts[0]);
+    if (isFinite(t)) return t;
+  }
+  return -1;
+}
+
+const MAX_TRIM_SECONDS = 12; // don't throw away more than a GOP or two
+
+async function remux(src) {
+  if (/\.mp4$/i.test(src)) return;
+  const ff = resolveFfmpeg();
+  if (!ff) {
+    osd("未找到 ffmpeg，已保留原始文件");
+    return;
+  }
+  const out = src.replace(/\.[^.\/]+$/, "") + ".mp4";
+  if (file.exists(out)) return;
+
+  const probe = resolveFfprobe(ff);
+  const codec = probe ? await probeVideoCodec(probe, src) : "";
+  const keyframe = probe ? await probeFirstKeyframe(probe, src) : -1;
+
+  const bsf =
+    codec === "h264" ? "h264_mp4toannexb" : codec === "hevc" ? "hevc_mp4toannexb" : "";
+  const trim = keyframe > 0.05 && keyframe <= MAX_TRIM_SECONDS;
+
+  const slash = src.lastIndexOf("/");
+  const dir = slash >= 0 ? src.slice(0, slash) : ".";
+  const tmp = dir + "/.live-recorder-remux.ts";
+
+  osd("正在转封装为 MP4…");
+  try {
+    // Pass 1 — MPEG-TS. mpv's recorder writes a bogus `avcC`: a placeholder SPS that
+    // claims H.264 Level 1.0 while the stream is really 720x1280 Level 3.1. ffmpeg and
+    // mpv ignore that and decode from the in-band SPS, but AVFoundation trusts `avcC`
+    // and refuses the file outright — no Finder thumbnail, no Quick Look. Going through
+    // MPEG-TS forces ffmpeg to rebuild the parameter sets from the actual bitstream.
+    const pass1 = ["-hide_banner", "-loglevel", "error", "-y"];
+    if (trim) pass1.push("-ss", keyframe.toFixed(3));
+    pass1.push("-i", src);
+    pass1.push("-map", "0:v:0", "-map", "0:a:0?", "-dn", "-sn", "-c", "copy");
+    if (bsf) pass1.push("-bsf:v", bsf);
+    pass1.push("-f", "mpegts", tmp);
+
+    const r1 = await utils.exec(ff, pass1);
+    if (r1.status !== 0) {
+      osd("转封装失败，已保留原始文件");
+      log.error("ffmpeg pass1 failed: " + (r1.stderr || r1.status));
+      await removeTemp(tmp);
+      return;
+    }
+
+    // Pass 2 — MP4 with the regenerated parameter sets. faststart puts `moov` up front
+    // so Finder/Quick Look can read metadata without scanning the whole file.
+    const pass2 = ["-hide_banner", "-loglevel", "error", "-y", "-i", tmp];
+    pass2.push("-map", "0:v:0", "-map", "0:a:0?", "-dn", "-sn", "-c", "copy");
+    if (codec === "hevc") pass2.push("-tag:v", "hvc1"); // AVFoundation only takes hvc1
+    pass2.push("-map_metadata", "-1");
+    pass2.push("-movflags", "+faststart", "-avoid_negative_ts", "make_zero", out);
+
+    const r2 = await utils.exec(ff, pass2);
+    await removeTemp(tmp);
+
+    const size = file.exists(out) ? await getFileSize(out) : -1;
+    if (r2.status !== 0 || size <= 0) {
+      osd("转封装失败，已保留原始文件");
+      log.error("ffmpeg pass2 failed: " + (r2.stderr || r2.status));
+      return;
+    }
+
+    try {
+      file.trash(src);
+    } catch (e) {
+      /* keep the original if trashing fails */
+    }
+    osd("已转封装为 MP4：" + basename(out));
+  } catch (e) {
+    await removeTemp(tmp);
+    osd("转封装失败，已保留原始文件");
+    log.error("ffmpeg exec error: " + e);
+  }
+}
+
+async function removeTemp(p) {
+  try {
+    await utils.exec("/bin/rm", ["-f", p]);
+  } catch (e) {
+    /* ignore */
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * Menu
+ *
+ * IINA keeps ONE "Plugins" NSMenu for the whole app and rebuilds it from
+ * `PlayerCore.active.plugins` only (MenuController.updatePluginMenu →
+ * pluginMenu.removeAllItems(), triggered by windowDidBecomeMain). Every other
+ * player's NSMenuItem gets deallocated — but JavascriptPluginMenuItem holds it as
+ * `unowned var nsMenuItem: NSMenuItem?`, so any later write to `.title` /
+ * `.selected` / `.enabled` from a non-active player dereferences freed memory and
+ * Swift calls abort():
+ *
+ *   PlayerCore.fileLoaded → EventController.emit → JavascriptPluginMenuItem.selected.setter
+ *   → swift_abortRetainUnowned → SIGABRT
+ *
+ * That is the multi-window crash. So we never mutate a menu item after creating it:
+ * whenever the menu should change we throw the whole menu away and rebuild with fresh
+ * objects. Fresh objects carry no stale `unowned` reference; if this player isn't the
+ * active one IINA simply links them the next time its window becomes main.
+ * ------------------------------------------------------------------ */
+
+let menuSignature = "";
+let rebuildQueued = false;
+// IINA evaluates the plugin entry inside `dispatch_once` (PlayerCore.createPlayerCore →
+// loadPlugins → JavascriptPluginInstance.init). Utility.executeOnMainThread runs the block
+// *synchronously* when already on the main thread, so calling menu.forceUpdate() during
+// boot re-enters that same dispatch_once and libdispatch kills the process:
+//   "BUG IN CLIENT OF LIBDISPATCH: trying to lock recursively" → SIGTRAP at launch.
+// IINA builds the menu itself (updatePluginMenu on windowDidBecomeMain), so during boot we
+// only populate menuItems and never ask for a refresh.
+let menuBooted = false;
+
+function menuSignatureNow() {
+  let minutes = 0;
+  try {
+    minutes = state.durationExplicit
+      ? state.durationLimit / 60
+      : Number(pref("defaultDuration", 0)) || 0;
+  } catch (e) {
+    minutes = 0;
+  }
+  return (state.active ? "rec" : "idle") + "|" + minutes;
+}
+
+// Deferred by a tick: rebuilding inside a menu item's own action handler would pull the
+// NSMenu out from under AppKit while it is still dispatching that action.
+function rebuildMenu() {
+  if (rebuildQueued) return;
+  rebuildQueued = true;
+  setTimeout(function () {
+    rebuildQueued = false;
+    applyMenu(false);
+  }, 0);
+}
+
+function applyMenu(force) {
+  const sig = menuSignatureNow();
+  if (!force && sig === menuSignature) return;
+  menuSignature = sig;
+  try {
+    menu.removeAllItems();
+  } catch (e) {
+    log.warn("menu.removeAllItems failed: " + e);
+  }
+  buildMenuItems();
+  if (!menuBooted) return; // 启动阶段绝不能碰 forceUpdate，见上面 menuBooted 的注释
+  try {
+    menu.forceUpdate();
+  } catch (e) {
+    log.warn("menu.forceUpdate failed: " + e);
+  }
+}
+
+function setDuration(minutes) {
+  state.durationExplicit = true;
+  if (state.active) {
+    if (minutes === 0) {
+      clearAutoStop();
+      state.durationLimit = 0;
+      osd("已取消定时停止");
+    } else {
+      scheduleAutoStop(minutes * 60);
+      osd("将在 " + minutes + " 分钟后自动停止录制");
+    }
+  } else {
+    state.durationLimit = minutes * 60;
+    osd(minutes === 0 ? "录制时长：不限" : "录制时长：" + minutes + " 分钟");
+  }
+  rebuildMenu();
+}
+
+function buildMenuItems() {
+  let currentMinutes = 0;
+  try {
+    currentMinutes = state.durationExplicit
+      ? state.durationLimit / 60
+      : Number(pref("defaultDuration", 0)) || 0;
+  } catch (e) {
+    currentMinutes = 0;
+  }
+
+  menu.addItem(
+    menu.item(
+      state.active ? "停止录制并保存" : "开始录制直播",
+      function () {
+        if (state.active) stopRecording("user");
+        else startRecording("user");
+      },
+      { keyBinding: "Ctrl+Shift+r" }
+    )
+  );
+  menu.addItem(menu.separator());
+
+  const durationMenu = menu.item("定时停止");
+  [
+    { minutes: 0, label: "不限时" },
+    { minutes: 30, label: "30 分钟" },
+    { minutes: 60, label: "1 小时" },
+    { minutes: 120, label: "2 小时" },
+  ].forEach(function (opt) {
+    durationMenu.addSubMenuItem(
+      menu.item(
+        opt.label,
+        function () {
+          setDuration(opt.minutes);
+        },
+        { selected: opt.minutes === currentMinutes }
+      )
+    );
+  });
+  menu.addItem(durationMenu);
+  menu.addItem(menu.separator());
+
+  menu.addItem(
+    menu.item("录制状态", function () {
+      if (!state.active) {
+        osd("当前没有在录制");
+        return;
+      }
+      const path = state.path;
+      const elapsed = (Date.now() - state.sessionStartedAt) / 1000;
+      getFileSize(path).then(function (size) {
+        osd(
+          "录制中 " +
+            formatDuration(elapsed) +
+            " · " +
+            formatBytes(size > 0 ? size : 0) +
+            " · " +
+            basename(path)
+        );
+      });
+    })
+  );
+
+  menu.addItem(
+    menu.item("选择录制保存目录…", function () {
+      let dir = "";
+      try {
+        dir = utils.chooseFile("选择录制保存目录", { chooseDir: true });
+      } catch (e) {
+        log.warn("chooseFile failed: " + e);
+      }
+      if (dir) {
+        preferences.set("outputDir", dir);
+        try {
+          preferences.sync();
+        } catch (e) {
+          /* ignore */
+        }
+        osd("保存目录：" + dir);
+      }
+    })
+  );
+
+  menu.addItem(
+    menu.item("打开录制文件夹", function () {
+      const dir = state.dir || String(pref("outputDir", "") || "");
+      const target = dir ? expand(dir) : expand("~/Movies/IINA Recordings");
+      try {
+        file.showInFinder(target);
+      } catch (e) {
+        osd("打不开目录：" + target);
+      }
+    })
+  );
+}
+
+/* ------------------------------------------------------------------ *
+ * Events
+ * ------------------------------------------------------------------ */
+
+function registerEvents() {
+  event.on("iina.file-loaded", function () {
+    if (state.active) stopRecording("new-file");
+    hideOverlay();
+    state.durationLimit = 0;
+    state.durationExplicit = false;
+    rebuildMenu();
+
+    if (!pref("autoStart", false)) return;
+    if (looksLive()) {
+      setTimeout(function () {
+        startRecording("auto");
+      }, 800);
+    }
+  });
+
+  event.on("mpv.end-file", function () {
+    if (state.active) stopRecording("end-file");
+  });
+
+  event.on("iina.window-will-close", function () {
+    if (state.active) stopRecording("window-close", true);
+    hideOverlay();
+  });
+
+  event.on("iina.plugin-overlay-loaded", handleOverlayLoaded);
+
+  event.on("mpv.pause.changed", handlePauseChanged);
+}
+
+/* ------------------------------------------------------------------ *
+ * Boot
+ * ------------------------------------------------------------------ */
+
+applyMenu(true); // 只建 item，不刷新菜单（启动阶段刷新会重入 dispatch_once 直接崩）
+setTimeout(function () {
+  menuBooted = true;
+}, 1000);
+registerEvents();
+log.log("Live Recorder loaded");

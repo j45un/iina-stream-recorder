@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+  <head>
+    <meta charset="utf-8" />
+    <title>Live Recorder Indicator</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        height: 100%;
+        background: transparent;
+        overflow: hidden;
+      }
+      body {
+        font: 600 11px/1.25 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue",
+          sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      .rec {
+        position: fixed;
+        top: 14px;
+        right: 16px;
+        display: flex;
+        align-items: center;
+        padding: 5px 10px 5px 9px;
+        border-radius: 999px;
+        background: rgba(18, 18, 20, 0.55);
+        -webkit-backdrop-filter: blur(12px);
+        color: #fff;
+        letter-spacing: 0.2px;
+        box-shadow: 0 1px 8px rgba(0, 0, 0, 0.25);
+        opacity: 0;
+        transform: translateY(-4px);
+        transition: opacity 0.2s ease, transform 0.2s ease;
+        -webkit-user-select: none;
+        user-select: none;
+      }
+      .rec.on {
+        opacity: 1;
+        transform: none;
+      }
+
+      .dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: #ff453a;
+        margin-right: 7px;
+        flex: none;
+      }
+      .rec.on .dot {
+        animation: pulse 1.6s ease-out infinite;
+      }
+      @keyframes pulse {
+        0% {
+          box-shadow: 0 0 0 0 rgba(255, 69, 58, 0.65);
+        }
+        70% {
+          box-shadow: 0 0 0 6px rgba(255, 69, 58, 0);
+        }
+        100% {
+          box-shadow: 0 0 0 0 rgba(255, 69, 58, 0);
+        }
+      }
+
+      .time {
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+      }
+      .size {
+        color: rgba(255, 255, 255, 0.6);
+        font-weight: 500;
+        margin-left: 7px;
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+      }
+      .size:empty {
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="rec on" id="badge">
+      <span class="dot"></span>
+      <span class="time" id="time">REC 00:00</span>
+      <span class="size" id="size"></span>
+    </div>
+
+    <script>
+      (function () {
+        var badge = document.getElementById("badge");
+        var time = document.getElementById("time");
+        var size = document.getElementById("size");
+
+        // The webview itself is only shown while recording, so the badge is visible
+        // by default. State messages only refine the numbers — that way the indicator
+        // still appears even if a message is dropped.
+        var base = null; // last known elapsed seconds
+        var baseAt = 0; // when that value was received
+
+        function pad(n) {
+          return (n < 10 ? "0" : "") + n;
+        }
+
+        function format(sec) {
+          sec = Math.max(0, Math.floor(sec));
+          var h = Math.floor(sec / 3600);
+          var m = Math.floor((sec % 3600) / 60);
+          var s = sec % 60;
+          return (h > 0 ? pad(h) + ":" : "") + pad(m) + ":" + pad(s);
+        }
+
+        function render() {
+          if (base === null) return;
+          time.textContent = "REC " + format(base + (Date.now() - baseAt) / 1000);
+        }
+
+        function onState(s) {
+          if (!s || !s.recording) {
+            badge.classList.remove("on");
+            return;
+          }
+          badge.classList.add("on");
+          if (typeof s.seconds === "number" && isFinite(s.seconds)) {
+            base = s.seconds;
+            baseAt = Date.now();
+          }
+          render();
+          size.textContent = s.size || "";
+        }
+
+        try {
+          iina.onMessage("state", onState);
+        } catch (e) {
+          /* bridge not ready — the badge still shows with its default text */
+        }
+
+        // Local 1 Hz clock keeps the timer smooth between plugin messages.
+        setInterval(render, 500);
+      })();
+    </script>
+  </body>
+</html>
