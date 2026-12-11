@@ -21,11 +21,11 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: "20"
+          node-version: "22"
 
       # tag 和 Info.json 里的版本号必须一致，否则用户装到的是一个版本号不对的包。
       - name: 校验 tag 与 Info.json 版本一致
@@ -55,7 +55,7 @@ jobs:
       # 非 tag 的手动运行只验证「能打出包」，产物留成 artifact 方便下载检查。
       - name: 上传产物（非发布运行）
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: iinaplgz
           path: build/*.iinaplgz

@@ -18,11 +18,11 @@ jobs:
     # 纯 Node 测试，没有 macOS 依赖：插件代码只在 IINA 里跑，测试用 mock 的 iina 对象。
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: "20"
+          node-version: "22"
 
       - name: 语法检查
         run: |

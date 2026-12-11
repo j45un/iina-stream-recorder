@@ -24,7 +24,7 @@ jobs:
   mirror:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: main
           # 全量历史：git 只推它能证明的快进，而证明需要 master 当前指向的那个 commit 在本地。
