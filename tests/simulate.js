@@ -50,6 +50,8 @@ const OVERLAY_LOAD_DELAY = 120;
 const ffmpegCalls = [];
 // 让第二趟 ffmpeg 失败：用来验证失败路径不会留下半成品 MP4
 let ffmpegFail = false;
+// 模拟本机没装 ffmpeg
+let ffmpegAvailable = true;
 // 旋转：容器自带的角度（video-params/rotate）与用户在 IINA 里转的角度（video-rotate）
 let rotateContainer = 0;
 let rotateUser = 0;
@@ -163,7 +165,7 @@ const iina = {
       String(p)
         .replace(/^~/, "/Users/test")
         .replace(/^@data/, "/Users/test/plugins/.data/com.j45un.iina-live-recorder"),
-    fileInPath: (p) => p === "ffmpeg" || p === "ffprobe",
+    fileInPath: (p) => ffmpegAvailable && (p === "ffmpeg" || p === "ffprobe"),
     exec: async (bin, args) => {
       calls.push(["exec", bin, args.join(" ")]);
       if (bin === "/bin/mkdir") {
@@ -631,6 +633,38 @@ function sleep(ms) {
     "reveal 的是转封装后的 MP4，不是已删除的原文件：" + revealed[0]
   );
   assert(files.has(mp4Reveal), "reveal 的路径在磁盘上确实存在");
+
+  // ---- 本机没装 ffmpeg：菜单给出安装入口，状态能被设置页读到 ----
+  // 设置页的 window.iina 只有 preferences（没有 utils），判断不了文件在不在，所以由主
+  // 文件探测后写 ffmpegDetected；菜单在「开了转封装 + 找不到 ffmpeg」时把安装说明
+  // 摆到一级菜单（IINA 每个插件只渲染前 5 个一级项，这时正好用满）。
+  prefs.remuxToMp4 = true;
+  ffmpegAvailable = false;
+  prefs.ffmpegProbeRequest = Date.now();
+  await sleep(2600); // 等 2 秒轮询发现「重新检测」请求
+
+  assert(
+    prefs.ffmpegDetected === "",
+    "没装 ffmpeg 时把空路径写进偏好（设置页据此显示未找到）：" +
+      JSON.stringify(prefs.ffmpegDetected)
+  );
+  assert(
+    topLevel.some((t) => /ffmpeg/.test(t)),
+    "缺 ffmpeg 时一级菜单有安装提示项：" + JSON.stringify(topLevel)
+  );
+  assert(topLevel.length <= 5, "菜单仍在 IINA 的 5 项上限内（实际 " + topLevel.length + "）");
+
+  ffmpegAvailable = true;
+  prefs.ffmpegProbeRequest = Date.now() + 1;
+  await sleep(2600);
+  assert(
+    !topLevel.some((t) => /ffmpeg/.test(t)),
+    "找到 ffmpeg 后提示项自动消失：" + JSON.stringify(topLevel)
+  );
+  assert(
+    prefs.ffmpegDetected === "ffmpeg",
+    "偏好里记录了找到的路径：" + JSON.stringify(prefs.ffmpegDetected)
+  );
 
   // ---- 旋转：跟随 IINA 的角度 ----
   // IINA 的旋转菜单设 video-rotate（顺时针），容器自带的旋转在 video-params/rotate，

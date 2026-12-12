@@ -58,6 +58,33 @@
         color: var(--muted);
         margin-top: 3px;
       }
+      .help.ok {
+        color: #1a7f37;
+      }
+      .help.warn {
+        color: #b25000;
+      }
+      @media (prefers-color-scheme: dark) {
+        .help.ok {
+          color: #4ac26b;
+        }
+        .help.warn {
+          color: #e8a33d;
+        }
+      }
+      button.link {
+        font: inherit;
+        font-size: 11px;
+        color: var(--accent);
+        background: none;
+        border: 0;
+        padding: 0;
+        margin-top: 4px;
+        cursor: pointer;
+      }
+      button.link:hover {
+        text-decoration: underline;
+      }
       input[type="text"],
       input[type="number"],
       select {
@@ -243,6 +270,14 @@
         data-i18n-placeholder="ffmpeg.ph"
         placeholder="留空则自动在 PATH 与 Homebrew 目录中查找"
       />
+      <p class="help" id="ffmpegStatus" data-i18n="ffmpeg.checking">检测中…</p>
+      <p class="help" data-i18n-html="ffmpeg.install">
+        ffmpeg 只在「结束后转封装为 MP4」时需要，录制本身不依赖它。安装：终端执行
+        <code>brew install ffmpeg</code>，或从 ffmpeg.org 下载静态包放进 PATH。
+      </p>
+      <button type="button" class="link" id="ffmpegRecheck" data-i18n="ffmpeg.recheck">
+        重新检测
+      </button>
     </div>
 
     <h2 data-i18n="sec.keys">快捷键</h2>
@@ -300,6 +335,12 @@
             "reveal.title": "结束后在 Finder 中显示文件",
             "ffmpeg.title": "ffmpeg 路径",
             "ffmpeg.ph": "留空则自动在 PATH 与 Homebrew 目录中查找",
+            "ffmpeg.checking": "检测中…",
+            "ffmpeg.found": "✓ 已找到：",
+            "ffmpeg.missing": "⚠ 未找到 ffmpeg",
+            "ffmpeg.install":
+              "ffmpeg 只在「结束后转封装为 MP4」时需要，录制本身不依赖它。安装：终端执行 <code>brew install ffmpeg</code>，或从 ffmpeg.org 下载静态包放进 PATH。",
+            "ffmpeg.recheck": "重新检测",
             "sec.keys": "快捷键",
             "keys.help":
               '开始 / 停止录制：<code>⌃⇧R</code>（Ctrl+Shift+R）。全部功能在菜单栏「插件 › Live Recorder」下。',
@@ -347,6 +388,12 @@
             "reveal.title": "Reveal the file in Finder when finished",
             "ffmpeg.title": "ffmpeg path",
             "ffmpeg.ph": "Empty means search PATH and the Homebrew folders",
+            "ffmpeg.checking": "Checking…",
+            "ffmpeg.found": "✓ Found:",
+            "ffmpeg.missing": "⚠ ffmpeg not found",
+            "ffmpeg.install":
+              "ffmpeg is only needed for “Remux to MP4 when finished” — recording itself does not use it. Install: run <code>brew install ffmpeg</code> in Terminal, or drop a static build from ffmpeg.org into your PATH.",
+            "ffmpeg.recheck": "Check again",
             "sec.keys": "Keyboard",
             "keys.help":
               'Start / stop recording: <code>⌃⇧R</code> (Ctrl+Shift+R). Everything else lives under "Plugins › Live Recorder".',
@@ -389,6 +436,8 @@
           for (var k = 0; k < nodes.length; k++) {
             nodes[k].placeholder = t(nodes[k].getAttribute("data-i18n-placeholder"));
           }
+          // 状态行带 data-i18n 会被上面重置成「检测中…」，重新填一次
+          showFfmpegStatus();
         }
 
         function readPref(key, fallback, apply) {
@@ -427,6 +476,38 @@
           } catch (e) {
             /* ignore */
           }
+        }
+
+        /* ffmpeg 装没装只有主文件能判断——偏好页的 window.iina 只有 preferences
+         * （get/set），没有 utils，碰不到文件系统。主文件探测后把路径写进
+         * ffmpegDetected（找不到就是空串），这里只负责显示。 */
+        function showFfmpegStatus() {
+          var el = document.getElementById("ffmpegStatus");
+          if (!el) return;
+          readPref("ffmpegDetected", "", function (v) {
+            var path = String(v || "").trim();
+            if (path) {
+              el.textContent = t("ffmpeg.found") + " " + path;
+              el.className = "help ok";
+            } else {
+              el.textContent = t("ffmpeg.missing");
+              el.className = "help warn";
+            }
+          });
+        }
+
+        var recheck = document.getElementById("ffmpegRecheck");
+        if (recheck) {
+          recheck.addEventListener("click", function () {
+            var el = document.getElementById("ffmpegStatus");
+            if (el) {
+              el.textContent = t("ffmpeg.checking");
+              el.className = "help";
+            }
+            // 主文件每 2 秒轮询这个时间戳，探测完把结果写回 ffmpegDetected
+            writePref("ffmpegProbeRequest", Date.now());
+            setTimeout(showFfmpegStatus, 2600);
+          });
         }
 
         function bindText(id, key, fallback, isNumber) {

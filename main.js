@@ -189,6 +189,7 @@ const I18N = {
     "m.chooseDir": "选择保存目录…",
     "m.openDir": "打开录制文件夹",
     "m.selfTest": "悬浮层自检",
+    "m.ffmpegMissing": "⚠ 未找到 ffmpeg · 安装方法",
 
     "o.dirFallback": "无法写入 {0}，本次改存到 {1}",
     "o.savingPrev": "正在保存上一段录制，请稍候再开始",
@@ -204,6 +205,8 @@ const I18N = {
     "o.segment": "录制中断，已开始新分段：{0}",
     "o.emptyStop": "录制没有写出任何数据，已停止。请检查保存目录权限或换一个容器格式。",
     "o.noFfmpeg": "未找到 ffmpeg，已保留原始文件",
+    "o.ffmpegInstall": "终端执行 brew install ffmpeg，或从 ffmpeg.org 下载静态包；装好后这一项会自动消失",
+    "o.ffmpegMissingHint": "未找到 ffmpeg：录完不会转封装为 MP4。安装方法在插件菜单最后一项",
     "o.remuxing": "正在转封装为 MP4…",
     "o.remuxFailed": "转封装失败，已保留原始文件",
     "o.remuxTooSmall": "转封装结果异常偏小，已保留原始文件",
@@ -255,6 +258,7 @@ const I18N = {
     "m.chooseDir": "Choose Output Folder…",
     "m.openDir": "Open Recordings Folder",
     "m.selfTest": "Indicator Self-Test",
+    "m.ffmpegMissing": "⚠ ffmpeg not found · how to install",
 
     "o.dirFallback": "Cannot write to {0}; saving to {1} instead",
     "o.savingPrev": "Still saving the previous segment — try again in a moment",
@@ -270,6 +274,8 @@ const I18N = {
     "o.segment": "Recording interrupted — new segment: {0}",
     "o.emptyStop": "Stopped: nothing was written. Check the folder permissions or try another container.",
     "o.noFfmpeg": "ffmpeg not found — original file kept",
+    "o.ffmpegInstall": "Run brew install ffmpeg in Terminal, or grab a static build from ffmpeg.org. This item disappears once it is found.",
+    "o.ffmpegMissingHint": "ffmpeg not found: recordings will not be remuxed to MP4. Install steps are in the last plugin menu item.",
     "o.remuxing": "Remuxing to MP4…",
     "o.remuxFailed": "Remux failed — original file kept",
     "o.remuxTooSmall": "Remux output looked truncated — original file kept",
@@ -1109,8 +1115,26 @@ function resolveFfmpeg() {
   return null;
 }
 
-// ffprobe ships next to ffmpeg; it is only used to decide the bitstream filter and
-// whether the file starts mid-GOP, so a missing probe is not fatal.
+// 设置页只有 iina.preferences（没有 utils），没法自己判断 ffmpeg 装没装，所以由主文件
+// 探测后写回偏好，设置页读这两个键显示状态。只在结果变化时写盘，避免每次重建菜单都
+// 碰一次 plist。
+let lastFfmpegState = null;
+function recordFfmpegState(force) {
+  const ff = resolveFfmpeg();
+  const key = ff || "";
+  if (!force && key === lastFfmpegState) return ff;
+  lastFfmpegState = key;
+  try {
+    preferences.set("ffmpegDetected", key);
+    preferences.set("ffmpegCheckedAt", Math.floor(Date.now() / 1000));
+    preferences.sync();
+  } catch (e) {
+    /* 偏好写失败不影响录制 */
+  }
+  return ff;
+}
+
+// ffprobe ships next to ffmpeg; it is only used to decide the bitstream filter and// whether the file starts mid-GOP, so a missing probe is not fatal.
 function resolveFfprobe(ff) {
   const sibling = String(ff).replace(/ffmpeg([^\/]*)$/, "ffprobe$1");
   const candidates = [];
@@ -1418,7 +1442,19 @@ function menuSignatureNow() {
   } catch (e) {
     minutes = 0;
   }
-  return (state.active ? "rec" : "idle") + "|" + minutes + "|" + currentLocale();
+  // 缺 ffmpeg 时「录制选项」里会多一条安装提示，签名里必须带上它，否则装好之后
+  // 菜单不会重建、提示项一直挂着。
+  return (
+    (state.active ? "rec" : "idle") +
+    "|" +
+    minutes +
+    "|" +
+    currentLocale() +
+    "|" +
+    (pref("remuxToMp4", false) ? "rm+" : "rm-") +
+    "|" +
+    (resolveFfmpeg() ? "ff+" : "ff-")
+  );
 }
 
 // Deferred by a tick: rebuilding inside a menu item's own action handler would pull the
@@ -1594,6 +1630,17 @@ function buildMenuItems() {
     })
   );
   menu.addItem(optionsMenu);
+
+  // 开了转封装却找不到 ffmpeg 时，把它摆在最外层（IINA 每个插件只渲染前 5 个一级项，
+  // 这时正好用满 5 个）。放进子菜单里等于藏起来——用户不会为了一个「录制完了没转成
+  // MP4」的问题去翻选项。
+  if (pref("remuxToMp4", false) && !resolveFfmpeg()) {
+    menu.addItem(
+      menu.item(t("m.ffmpegMissing"), function () {
+        osd(t("o.ffmpegInstall"));
+      })
+    );
+  }
 }
 
 /* ------------------------------------------------------------------ *
@@ -1643,13 +1690,48 @@ log.log("Live Recorder loaded");
 
 // The language preference has no change event, so poll it: switching language in the
 // preferences page should relabel the menu without restarting IINA.
+//
+// 同一个轮询顺带处理设置页的「重新检测 ffmpeg」：偏好页只有 iina.preferences，碰不到
+// 文件系统，只能写一个时间戳，由这里重新探测并把结果写回偏好给它显示。
 let lastLocale = currentLocale();
+let lastProbeRequest = 0;
 setInterval(function () {
   const now = currentLocale();
-  if (now === lastLocale) return;
-  lastLocale = now;
-  rebuildMenu();
+  if (now !== lastLocale) {
+    lastLocale = now;
+    rebuildMenu();
+  }
+
+  let req = 0;
+  try {
+    req = Number(pref("ffmpegProbeRequest", 0)) || 0;
+  } catch (e) {
+    req = 0;
+  }
+  if (req && req !== lastProbeRequest) {
+    lastProbeRequest = req;
+    recordFfmpegState(true);
+    rebuildMenu();
+  }
 }, 2000);
+
+// 启动就探一次，设置页一打开就能看到状态（不用等下面那个 6 秒的提示）。
+recordFfmpegState();
+
+// 缺 ffmpeg 又开着转封装，录完才发现等于白等一场。装完插件第一次启动时提示一次
+// （6 秒后，确保窗口已经建好、OSD 有地方显示），之后靠菜单里那条常驻项提醒——
+// 每次都弹会变成噪音，用户可能就是想保留原文件。
+setTimeout(function () {
+  if (!pref("remuxToMp4", false) || resolveFfmpeg()) return;
+  if (String(pref("ffmpegHintShown", "") || "") === "1") return;
+  try {
+    preferences.set("ffmpegHintShown", "1");
+    preferences.sync();
+  } catch (e) {
+    /* 偏好写失败就下次再提示 */
+  }
+  osd(t("o.ffmpegMissingHint"));
+}, 6000);
 // Reset the diagnostic trail per launch so it always describes the current run.
 debugLines = [];
 dbg(
