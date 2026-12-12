@@ -30,6 +30,7 @@ const state = {
   durationLimit: 0, // seconds, 0 = unlimited
   durationExplicit: false,
   rotation: 0, // 停止时抓到的显示旋转角（顺时针），供转封装写进 MP4
+  lastFile: null, // 上一次录制最终落盘的路径（转封装后是 mp4），供菜单定位
   autoStopTimer: null,
   pauseTimer: null,
   watchdogTimer: null,
@@ -1016,14 +1017,11 @@ async function stopRecording(reason, silent) {
           formatDuration(elapsed)
       );
     }
-    if (pref("remuxToMp4", false)) await remux(largest);
-    if (pref("revealInFinder", true)) {
-      try {
-        file.showInFinder(largest);
-      } catch (e) {
-        /* ignore */
-      }
-    }
+    // remux 成功后原文件已经被删掉，所以要用它返回的路径——否则 reveal 的是一个
+    // 不存在的文件，Finder 只会把目录窗口提到前面，不选中任何东西。
+    if (pref("remuxToMp4", false)) largest = (await remux(largest)) || largest;
+    state.lastFile = largest;
+    if (pref("revealInFinder", true)) revealPath(largest);
   }
 
   state.stopping = false;
@@ -1222,15 +1220,19 @@ function transposeFilter(deg) {
   return "";
 }
 
+// Returns the path that actually holds the recording when this is done: the MP4 on
+// success, the untouched source on every early return or failure. The caller reveals
+// that path in Finder — revealing `src` after a successful remux would point at a file
+// that no longer exists, and Finder just opens the folder without selecting anything.
 async function remux(src) {
-  if (/\.mp4$/i.test(src)) return;
+  if (/\.mp4$/i.test(src)) return src;
   const ff = resolveFfmpeg();
   if (!ff) {
     osd(t("o.noFfmpeg"));
-    return;
+    return src;
   }
   const out = src.replace(/\.[^.\/]+$/, "") + ".mp4";
-  if (file.exists(out)) return;
+  if (file.exists(out)) return out;
 
   const probe = resolveFfprobe(ff);
   const codec = probe ? await probeVideoCodec(probe, src) : "";
@@ -1265,7 +1267,7 @@ async function remux(src) {
       osd(t("o.remuxFailed"));
       log.error("ffmpeg pass1 failed: " + (r1.stderr || r1.status));
       await removeFile(tmp);
-      return;
+      return src;
     }
 
     // Pass 2 — MP4 with the regenerated parameter sets. faststart puts `moov` up front
@@ -1305,7 +1307,7 @@ async function remux(src) {
       // ffmpeg 失败时也会把 `out` 创建出来（0 字节或写到一半的 mp4）。留着的话用户
       // 看到一个和源文件同名、双击打不开的空壳，比没有更糟。
       await removeFile(out);
-      return;
+      return src;
     }
 
     // Deleting the source is irreversible, so refuse when the MP4 came out suspiciously
@@ -1317,21 +1319,51 @@ async function remux(src) {
       log.error("remux output too small: " + size + " vs " + srcSize);
       // 截断的产物同样不能留：源文件还在，用户重试一次还能得到完整结果。
       await removeFile(out);
-      return;
+      return src;
     }
 
     // Delete the source outright instead of moving it to the Trash: a long recording is
     // hundreds of MB and would sit in the Trash until the user empties it manually.
     // Only reached once pass 2 exited cleanly and the MP4 passed the size check.
     await removeFile(src);
-    if (file.exists(src)) log.warn("原文件删除失败，仍保留：" + src);
+    if (file.exists(src)) {
+      log.warn("原文件删除失败，仍保留：" + src);
+      return src;
+    }
     osd(t("o.remuxed", basename(out)));
+    return out;
   } catch (e) {
     await removeFile(tmp);
     await removeFile(out);
     osd(t("o.remuxFailed"));
     log.error("ffmpeg exec error: " + e);
+    return src;
   }
+}
+
+// Reveal a recording in Finder. `iina.file.showInFinder` maps to
+// NSWorkspace.activateFileViewerSelecting, which *selects* the file — but only when the
+// path still exists. On a missing path it silently opens the enclosing folder instead,
+// which is exactly the "it just brought Finder forward" symptom: the caller was passing
+// the source file after remux had already deleted it. Fall back to the folder on
+// purpose here, so the user at least lands in the right place.
+function revealPath(p) {
+  if (!p) return false;
+  try {
+    if (file.exists(p)) {
+      file.showInFinder(p);
+      return true;
+    }
+    const slash = p.lastIndexOf("/");
+    const dir = slash > 0 ? p.slice(0, slash) : "";
+    if (dir && file.exists(dir)) {
+      file.showInFinder(dir);
+      return true;
+    }
+  } catch (e) {
+    log.warn("showInFinder failed: " + e);
+  }
+  return false;
 }
 
 // Delete a file for real. iina.file.delete() refuses anything outside @tmp / @data
@@ -1524,13 +1556,14 @@ function buildMenuItems() {
   );
   optionsMenu.addSubMenuItem(
     menu.item(t("m.openDir"), function () {
+      // 优先定位到最近一次录制的文件：打开所在文件夹的同时把它选中，用户一眼就能
+      // 找到刚录的东西。没有录制记录时退回目录本身。
+      if (state.lastFile && file.exists(state.lastFile)) {
+        if (revealPath(state.lastFile)) return;
+      }
       const dir = state.dir || String(pref("outputDir", "") || "");
       const target = dir ? expand(dir) : expand("~/Movies/IINA Recordings");
-      try {
-        file.showInFinder(target);
-      } catch (e) {
-        osd(t("o.dirOpenFailed", target));
-      }
+      if (!revealPath(target)) osd(t("o.dirOpenFailed", target));
     })
   );
   // Troubleshooting aid: the badge lives in a WKWebView, so there is no way to tell from
@@ -1556,13 +1589,7 @@ function buildMenuItems() {
       }
       setTimeout(function () {
         const p = debugLogPath();
-        if (p) {
-          try {
-            file.showInFinder(p);
-          } catch (e) {
-            /* ignore */
-          }
-        }
+        if (p) revealPath(p);
       }, 1600);
     })
   );

@@ -605,6 +605,33 @@ function sleep(ms) {
   );
   ffmpegFail = false;
 
+  // ---- 录制结束后 reveal 的路径必须真实存在 ----
+  // 症状：只把 Finder 窗口激活，不选中任何文件。根因是转封装成功后原文件已被删除，
+  // 而 reveal 用的还是原路径——NSWorkspace.activateFileViewerSelecting 对不存在的
+  // 路径只会打开父目录（不选中），看起来就是「只激活了窗口」。
+  prefs.revealInFinder = true;
+  fileFormat = "flv";
+  iina.core.status.url = "https://live.example.com/room/792.flv";
+  toggle.action();
+  await sleep(300);
+  const flvReveal = recordPath;
+  files.set(flvReveal, 3 * 1024 * 1024);
+  const revealFrom = calls.length;
+  toggle.action();
+  await sleep(1500);
+
+  const mp4Reveal = flvReveal.replace(/\.[^.\/]+$/, "") + ".mp4";
+  const revealed = calls
+    .slice(revealFrom)
+    .filter((c) => c[0] === "reveal")
+    .map((c) => c[1]);
+  assert(revealed.length === 1, "录制结束只 reveal 一次（实际 " + revealed.length + "）");
+  assert(
+    revealed[0] === mp4Reveal,
+    "reveal 的是转封装后的 MP4，不是已删除的原文件：" + revealed[0]
+  );
+  assert(files.has(mp4Reveal), "reveal 的路径在磁盘上确实存在");
+
   // ---- 旋转：跟随 IINA 的角度 ----
   // IINA 的旋转菜单设 video-rotate（顺时针），容器自带的旋转在 video-params/rotate，
   // mpv 在 f_decoder_wrapper.c 里把两者相加。ffmpeg 的 -display_rotation 按逆时针计，
