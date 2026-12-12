@@ -349,6 +349,35 @@ gh release create v1.0.0 build/LiveRecorder-1.0.0.iinaplgz \
 
 **资产文件名必须保留 `.iinaplgz` 后缀**——IINA 就是靠这个后缀认出安装包的；没有它就只能退回源码安装。
 
+### 用户端怎么收到更新
+
+IINA 的插件页有个圆形箭头按钮（设置 › 插件），点它会对所有插件跑一遍
+`JavascriptPlugin.checkNewVersion()`。这段逻辑在 1.5.2 里是：
+
+```swift
+Just.get("https://raw.githubusercontent.com/\(ghRepo)/main/Info.json") { ... }
+if newGHVersion > ghVersion { /* 有更新 */ }
+```
+
+三个要点，缺一条用户就「看不到更新」：
+
+| 条件 | 说明 |
+| --- | --- |
+| 读的是 `main`（1.5+）/ `master`（1.4.x） | 所以两个分支都要有 `Info.json`，`mirror-master.yml` 负责这件事 |
+| 比的是 **`ghVersion` 整数**，不是 `version` 字符串 | 改代码升了 `version` 却没升 `ghVersion`，用户永远看不到更新，而且没有任何报错 |
+| 必须**严格大于** | 相等不算更新。所以每版都要 +1 |
+
+`release.yml` 现在会在发 tag 时用 `packaging/check-version.mjs` 跟上一个 tag 比对，
+`ghVersion` 没递增直接失败，避免发出去一个「谁都收不到」的版本。本地可以提前自查：
+
+```bash
+make check-version    # 对比工作区 Info.json 与最近一个 tag
+```
+
+另外 `raw.githubusercontent.com` 带 `cache-control: max-age=300`——**刚发完版最多有 5 分钟窗口**，
+在这期间点检查更新可能还拿到旧内容。`release.yml` 的最后一个步骤会主动请求两个分支并打印
+实际读到的 `ghVersion`，用日志里的 `::warning::` 就能区分是「CDN 还没刷」还是「发布本身有问题」。
+
 ### 4. 上架官方列表（可选）
 
 `https://iina.io/plugins/` 那份列表不是自动抓的，要 PR：
@@ -372,7 +401,7 @@ gh release create v1.0.0 build/LiveRecorder-1.0.0.iinaplgz \
 ### 发版检查清单
 
 - [ ] `make pack VERSION=<新版本>` 通过（脚本会先跑 `node --check` 和自测）
-- [ ] `Info.json` 的 `ghVersion` 比上一版大
+- [ ] `make check-version` 通过：`ghVersion` 比上一版大（**这条最容易被忘，忘了用户就收不到更新**）
 - [ ] release 里挂的是 `.iinaplgz`，不是 zip
 - [ ] `main` 推了，且 `master` 已被工作流快进
 - [ ] 找台干净机器，用 `owner/repo` 走一遍 IINA 的安装流程

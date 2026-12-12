@@ -21,7 +21,10 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
+      # 需要完整历史与 tag：下面要比对「上一版」的 Info.json。
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-node@v7
         with:
@@ -37,6 +40,20 @@ jobs:
             echo "tag v$tag 与 Info.json 的 $info 不一致" >&2
             exit 1
           fi
+
+      # IINA 的更新检查只比 ghVersion（整数），version 字符串它不看。忘了自增 ghVersion
+      # 就等于「发了新版但所有人都看不到」，而且没有任何报错——所以在这里硬拦。
+      - name: 校验 ghVersion 递增
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          prev="$(git tag -l 'v*' --sort=-v:refname | grep -vx "$GITHUB_REF_NAME" | head -1)"
+          if [ -z "$prev" ]; then
+            echo "首个 tag，没有可比对的上一版，跳过"
+            exit 0
+          fi
+          echo "比对：$prev → $GITHUB_REF_NAME"
+          git show "$prev:Info.json" > "$RUNNER_TEMP/prev-Info.json"
+          node packaging/check-version.mjs "$RUNNER_TEMP/prev-Info.json" Info.json
 
       - run: make test
 
@@ -59,3 +76,28 @@ jobs:
         with:
           name: iinaplgz
           path: build/*.iinaplgz
+
+      # IINA 1.5+ 读 main、1.4.x 读 master，raw.githubusercontent.com 还有 5 分钟
+      # CDN 缓存（cache-control: max-age=300）。刚发完版用户点「检查更新」看不到新版
+      # 往往就是这个窗口。这里主动请求两个分支把新内容顶上去，并打印实际看到的
+      # ghVersion，方便判断到底是缓存没刷还是发布本身有问题。
+      - name: 确认 raw 清单已反映新版本
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          want="$(node -p 'require("./Info.json").ghVersion')"
+          echo "期望 ghVersion: $want"
+          for branch in main master; do
+            url="https://raw.githubusercontent.com/${{ github.repository }}/$branch/Info.json"
+            for i in $(seq 1 12); do
+              got="$(curl -fsS "$url" 2>/dev/null | node -p 'try { JSON.parse(require("fs").readFileSync(0, "utf8")).ghVersion } catch { "" }' || true)"
+              if [ "$got" = "$want" ]; then
+                echo "$branch: ghVersion $got ✓"
+                break
+              fi
+              echo "$branch: 仍是 ${got:-?}，等 10s（CDN 缓存最长 5 分钟）"
+              sleep 10
+            done
+            if [ "$got" != "$want" ]; then
+              echo "::warning::$branch 的 Info.json 还没更新到 ghVersion $want（实际 ${got:-?}）。IINA 会继续认为没有新版本，等 CDN 过期后自动恢复。"
+            fi
+          done

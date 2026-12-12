@@ -2,6 +2,19 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [1.0.5] — 2026-12-12
+
+本版没有功能改动，插件行为与 1.0.4 完全一致。发出来是为了让「插件页 › 检查更新」这条链路能被实测一遍，同时补上发布流程里会让更新悄悄失效的漏洞。
+
+### 修复
+
+- **发版时 `ghVersion` 没递增，用户永远收不到更新且没有任何报错**。IINA 的 `checkNewVersion()` 只比 `ghVersion` 这个整数（`version` 字符串它不看），相等就不算更新。现在 `release.yml` 发 tag 时用 `packaging/check-version.mjs` 跟上一个 tag 比对，`ghVersion` 没变大直接失败；本地可以 `make check-version` 提前自查
+- release 结束后会主动请求 `main` / `master` 的 `Info.json` 并打印实际读到的 `ghVersion`。`raw.githubusercontent.com` 带 `cache-control: max-age=300`，刚发版最多有 5 分钟窗口读不到新内容，日志里能区分是「CDN 还没刷」还是「发布本身有问题」
+
+### 文档
+
+- README 新增「用户端怎么收到更新」：更新检查读哪个分支、比哪个字段、为什么必须严格递增
+
 ## [1.0.4] — 2026-12-12
 
 ### 修复
