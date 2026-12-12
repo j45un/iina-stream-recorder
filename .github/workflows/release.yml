@@ -79,8 +79,9 @@ jobs:
 
       # IINA 1.5+ 读 main、1.4.x 读 master，raw.githubusercontent.com 还有 5 分钟
       # CDN 缓存（cache-control: max-age=300）。刚发完版用户点「检查更新」看不到新版
-      # 往往就是这个窗口。这里主动请求两个分支把新内容顶上去，并打印实际看到的
-      # ghVersion，方便判断到底是缓存没刷还是发布本身有问题。
+      # 往往就是这个窗口——实测过：master 已经是新版本时，main 还返回上一版的
+      # ghVersion，而 1.5.x 只读 main。这里轮询到两个分支都生效为止（最多 5 分钟），
+      # 并把实际读到的值打出来，方便区分「CDN 没刷」和「发布本身有问题」。
       - name: 确认 raw 清单已反映新版本
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
@@ -88,16 +89,19 @@ jobs:
           echo "期望 ghVersion: $want"
           for branch in main master; do
             url="https://raw.githubusercontent.com/${{ github.repository }}/$branch/Info.json"
-            for i in $(seq 1 12); do
+            got=""
+            for i in $(seq 1 20); do
               got="$(curl -fsS "$url" 2>/dev/null | node -p 'try { JSON.parse(require("fs").readFileSync(0, "utf8")).ghVersion } catch { "" }' || true)"
               if [ "$got" = "$want" ]; then
-                echo "$branch: ghVersion $got ✓"
+                echo "$branch: ghVersion $got ✓（第 ${i} 次检查）"
                 break
               fi
-              echo "$branch: 仍是 ${got:-?}，等 10s（CDN 缓存最长 5 分钟）"
-              sleep 10
+              echo "$branch: 仍是 ${got:-?}，等 15s（CDN 缓存最长 5 分钟）"
+              sleep 15
             done
             if [ "$got" != "$want" ]; then
               echo "::warning::$branch 的 Info.json 还没更新到 ghVersion $want（实际 ${got:-?}）。IINA 会继续认为没有新版本，等 CDN 过期后自动恢复。"
             fi
           done
+          # 不阻断发布：包已经挂上去了，剩下的只是 CDN 传播时间。
+          exit 0
