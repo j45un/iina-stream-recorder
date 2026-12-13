@@ -17,6 +17,7 @@ macOS · IINA 1.4+ · MIT · 无依赖、无构建步骤、不联网
 | 能力 | 说明 |
 | --- | --- |
 | 一键录制 | 菜单「插件 › 直播录制 › 开始录制直播」，或 `⌃⇧R` |
+| 录制面板 | IINA 侧边栏里的插件标签页：状态、开始/停止、定时停止、保存目录与常用开关都在一屏（IINA 1.5+） |
 | 原样落盘 | 走 mpv 的 `stream-record`，直接写 demuxer 收到的数据，不重新编码，CPU 几乎零开销 |
 | 自动命名 | `{title}_{date}-{time}.<源容器>`，标题取自 `media-title`，URL 会退化成「频道名 - 域名」 |
 | 定时停止 | 菜单里可选 30 / 60 / 120 分钟，或偏好里设默认时长 |
@@ -27,9 +28,9 @@ macOS · IINA 1.4+ · MIT · 无依赖、无构建步骤、不联网
 | 可选转封装 | 结束后调 ffmpeg `-c copy` 转 MP4（经 MPEG-TS 重建参数集，保证 macOS 能预览），成功后直接删除原文件 |
 | 跟随旋转 | 在 IINA 里转过的画面，转封装时补进 MP4：默认写 display matrix（零重编码），也可选重编码把像素真的转过来 |
 | 自动录制 | 打开判定为直播的网络地址时自动开录（默认关） |
-| 多语言 | 菜单、OSD、设置页支持简体中文 / English，默认跟随系统，可在设置页切换 |
+| 多语言 | 菜单、OSD、设置页、录制面板支持简体中文 / English，默认跟随系统，可在设置页切换 |
 
-插件在 IINA 的「插件」菜单里只占 **4 个一级项**：`开始录制直播` / `定时停止` / `录制状态` / `录制选项`，中间没有分隔符。IINA 对每个插件只渲染前 5 个一级项，多出来的会被塞进一个 `More…` 子菜单——那样看上去就像被拆成了好几个插件。保存目录、打开文件夹、悬浮层自检都收在 `录制选项` 里。
+插件在 IINA 的「插件」菜单里只占 **4 个一级项**：`开始录制直播` / `录制面板` / `定时停止` / `录制选项`，中间没有分隔符。IINA 对每个插件只渲染前 5 个一级项，多出来的会被塞进一个 `More…` 子菜单——那样看上去就像被拆成了好几个插件。录制状态、保存目录、打开文件夹、悬浮层自检都收在 `录制选项` 里。
 
 唯一的例外：**开了「结束后转封装为 MP4」但本机没有 ffmpeg** 时，会多出第 5 项 `⚠ 未找到 ffmpeg · 安装方法`，正好用满 IINA 的 5 项上限。装好 ffmpeg 后这一项自动消失。
 
@@ -63,6 +64,20 @@ make undev    # 撤掉软链
 3. 再按一次停止，文件写入保存目录并在 Finder 中显示。
 
 默认保存到 `~/Movies/IINA Recordings`，目录不可写时自动回退到插件数据目录，并在 OSD 里说明。
+
+## 录制面板（侧边栏）
+
+菜单「插件 › Live Recorder › 录制面板」会打开 IINA 侧边栏里的插件标签页（也可以从侧边栏的「插件」组切过去）。面板里能做这些事：
+
+- 看状态：录制中/未录制、已录时长、当前文件与体积
+- 一键开始/停止（和 `⌃⇧R` 同一个动作）
+- 临时设定时停止：不限 / 30 分 / 1 时 / 2 时
+- 改常用设置：保存目录（系统面板选择）、结束后转封装 MP4、暂停时停止、录制角标、Finder 定位、画面旋转
+- 看 ffmpeg 状态并「重新检测」
+
+面板是 IINA 1.5 起才有的 `sidebarTab`（`Info.json` 里声明，标签页标题走 `localized.sidebarTab`）。1.4.x 上没有 `iina.sidebar`，此时插件会 OSD 提示「当前版本不支持面板」，菜单和快捷键照常可用。
+
+> 控制条（OSC）上的按钮是 IINA 内置枚举 `Preference.ToolBarButton`，插件 API 没有开放注册，`overlay` 又挂在控制条**下面**，所以「把录制按钮塞进控制条」做不到。侧边栏面板是目前最接近的官方入口。
 
 ## ffmpeg 是可选的
 
@@ -220,7 +235,7 @@ mpv 源码 `demux/demux.c` 的 `update_opts()` 里对 `record_file` 做新旧值
   ffmpeg -display_rotation 270 -i input.mp4 -c copy output.mp4
   ```
 
-## 五个 IINA API 的坑（写插件时踩过）
+## 六个 IINA API 的坑（写插件时踩过）
 
 **1. `iina.file.delete()` 只能删 `@tmp` 和 `@data` 里的文件。**
 源码里对其它路径直接抛错：`file.delete can only be called for @tmp and @data files.`。所以不能用「写一个探针文件再删掉」来判断目录是否可写——删不掉会被当成不可写，录制就静默落到插件数据目录去了。现在改用 `/bin/test -w`，零副作用。同理，转封装成功后删原文件走的是 `/bin/rm -f`，不是 `file.trash()`——废纸篓里留一个几百 MB 的残骸没意义。
@@ -314,12 +329,32 @@ BUG IN CLIENT OF LIBDISPATCH: trying to lock recursively
 
 规矩：**入口只往 `menuItems` 里塞 item，不要求刷新**。IINA 自己在 `windowDidBecomeMain` 里建菜单。本插件用一个 `menuBooted` 标志，启动 1 秒后才允许调 `forceUpdate()`。
 
+**6. `sidebar.loadFile()` 有两个前置条件，顺序错了面板就是空白。**
+
+源码里（`JavascriptAPISidebarView.swift`）：
+
+```swift
+func loadFile(_ path: String) {
+  guard player!.mainWindow.loaded else {
+    throwError(withMessage: "sidebar.loadFile called when window is not available...")
+    return
+  }
+  ...
+  messageHub.clearListeners()          // ← 先注册的监听会被清掉
+}
+```
+
+所以：**必须在 `iina.window-loaded` 之后调 `loadFile`**（启动阶段直接调会抛异常，面板永远空白），而且 **`onMessage` 要排在 `loadFile` 之后**（写在前面会被 `clearListeners()` 抹掉，消息静默丢失，没有任何报错）。本插件两条都占了：挂 `iina.window-loaded`，外加一段 500ms 的短轮询兜住「事件已经过去」的情况；订阅紧跟在 `loadFile` 之后。
+
+面板和 overlay 一样是独立 WKWebView，拿不到 IINA API，只能 `postMessage` 通信；页面加载完成后发 `hello`，主文件收到就推一帧完整状态。
+
 ## 目录结构
 
 ```
 Info.json             # 清单：元数据、权限、偏好默认值、ghRepo/ghVersion
 main.js               # 全部逻辑（无构建步骤，纯 ES6）
 overlay.html          # 录制中的悬浮指示层（不可点击）
+sidebar.html          # 侧边栏录制面板（按钮 / 状态 / 常用设置）
 preferences.html      # 偏好页，手写绑定（不依赖 data-pref-key 的隐式行为）
 packaging/
   pack.sh             # 打包：门禁 + 暂存 + 压缩 + 校验
@@ -335,9 +370,9 @@ tests/simulate.js     # mock iina 对象跑主链路 + 文案表校验
 build/                # 打包产物；build/dev 是 make dev 拼出的开发插件目录
 ```
 
-**为什么运行时文件必须在仓库根**：IINA 从 GitHub 安装有两条路，先看 latest release 里有没有 `.iinaplgz`，没有（或者 `api.github.com` 被限流、请求失败）就退回下载 `archive/main.zip`，然后 `mv <解包目录>/*/* <插件目录>/` —— 也就是**把仓库根直接当成插件目录**，再按 `entry` 找 `main.js`。所以 `main.js` / `overlay.html` / `preferences.html` 放在子目录里会让这条兜底路径永远失败，报错是「IINA 无法加载此插件，可能是格式错误」，和真正的包损坏长得一模一样。更新检查另外直接抓 `raw.githubusercontent.com/<ghRepo>/<branch>/Info.json`，所以清单也在根。
+**为什么运行时文件必须在仓库根**：IINA 从 GitHub 安装有两条路，先看 latest release 里有没有 `.iinaplgz`，没有（或者 `api.github.com` 被限流、请求失败）就退回下载 `archive/main.zip`，然后 `mv <解包目录>/*/* <插件目录>/` —— 也就是**把仓库根直接当成插件目录**，再按 `entry` 找 `main.js`。所以 `main.js` / `overlay.html` / `sidebar.html` / `preferences.html` 放在子目录里会让这条兜底路径永远失败，报错是「IINA 无法加载此插件，可能是格式错误」，和真正的包损坏长得一模一样。更新检查另外直接抓 `raw.githubusercontent.com/<ghRepo>/<branch>/Info.json`，所以清单也在根。
 
-`make dev` 不直接挂仓库根，而是在 `build/dev/` 里拼一个目录：一份 identifier 带 `.dev` 的 `Info.json`，加上指回仓库根的三个运行时文件软链。这样开发版能和正式安装的版本共存，改 `main.js` 重启 IINA 即生效，不用重新 link。
+`make dev` 不直接挂仓库根，而是在 `build/dev/` 里拼一个目录：一份 identifier 带 `.dev` 的 `Info.json`，加上指回仓库根的四个运行时文件软链。这样开发版能和正式安装的版本共存，改 `main.js` 重启 IINA 即生效，不用重新 link。
 
 ## 发布
 
@@ -348,7 +383,7 @@ make pack                # 按现有版本号打包
 make pack VERSION=1.0.1  # 改版本号 + ghVersion 自增 + 自测 + 打包 + 校验
 ```
 
-产物：`build/LiveRecorder-<version>.iinaplgz`，里面只有 `Info.json` / `main.js` / `overlay.html` / `preferences.html` / `LICENSE`。
+产物：`build/LiveRecorder-<version>.iinaplgz`，里面只有 `Info.json` / `main.js` / `overlay.html` / `sidebar.html` / `preferences.html` / `LICENSE`。
 
 `Info.json` 里有两个字段是给分发用的：
 
@@ -450,8 +485,8 @@ Intl.DateTimeFormat().resolvedOptions().locale   // → "zh-Hans-CN" / "en-US"
 
 实现要点：
 
-- `main.js` 和 `preferences.html` 各自持有一份 `I18N` 表——设置页是独立的 JS 上下文，没法 `import` 主文件，而 `file://` 下的 `fetch` 又被 CORS 挡着，所以只能各存一份
-- 两份表由测试守护：`node tests/simulate.js` 会解析两个文件里的字典，断言中英 key 完全对齐、`t("…")` 与 `data-i18n*` 引用的 key 都有定义
+- `main.js`、`preferences.html`、`sidebar.html` 各持一份 `I18N` 表——设置页和侧边栏面板都是独立的 JS 上下文，没法 `import` 主文件，而 `file://` 下的 `fetch` 又被 CORS 挡着，所以只能各存一份
+- 三份表由测试守护：`node tests/simulate.js` 会解析三个文件里的字典，断言中英 key 完全对齐、`t("…")` 与 `data-i18n*` 引用的 key 都有定义
 - 占位符用位置参数：`t("o.started", name)` → `开始录制：xxx` / `Recording: xxx`
 - 切换语言后菜单要重建，所以 `menuSignatureNow()` 把 locale 也算进签名，并有一个 2 秒轮询——IINA 的偏好没有变更事件，只能轮询
 - 悬浮层的 `REC` 不翻译：这是录像的通用标记，中英文都不别扭
@@ -459,7 +494,7 @@ Intl.DateTimeFormat().resolvedOptions().locale   // → "zh-Hans-CN" / "en-US"
 ## 开发
 
 ```bash
-make test     # node --check + 63 条逻辑自测
+make test     # node --check + 113 条逻辑自测
 make dev      # 软链进 IINA（生成 dev 清单）
 make pack     # 打包 + 包结构校验
 make undev    # 撤掉软链
@@ -471,4 +506,4 @@ make undev    # 撤掉软链
 
 ## 权限说明
 
-`show-osd`、`show-alert`、`video-overlay`、`file-system`。没有 `network-request`——插件自己不联网，网络全由 mpv 负责。
+`show-osd`、`show-alert`、`video-overlay`、`file-system`。没有 `network-request`——插件自己不联网，网络全由 mpv 负责。侧边栏面板不需要额外权限（`sidebarTab` 不是权限项）。

@@ -54,6 +54,12 @@ if grep -q 'overlay.loadFile' "$ROOT/main.js"; then
   printf '%s\n' "$LISTING" | grep -qx 'overlay.html' || fail "overlay.html is missing from the archive"
 fi
 
+# Same for the sidebar panel: it is loaded by name too, and Info.json's sidebarTab makes
+# IINA show a tab that would otherwise stay blank.
+if grep -q 'sidebar.loadFile' "$ROOT/main.js"; then
+  printf '%s\n' "$LISTING" | grep -qx 'sidebar.html' || fail "sidebar.html is missing from the archive"
+fi
+
 LEAKED="$(printf '%s\n' "$LISTING" | grep -E '^(tests|packaging|scripts|\.github|build)/' || true)"
 [ -z "$LEAKED" ] || fail "repo tooling leaked into the package: $LEAKED"
 

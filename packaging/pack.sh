@@ -42,7 +42,7 @@ mkdir -p "$STAGE"
 # 找 main.js。放进 plugin/ 的话那条路径必然找不到 entry，用户看到的是「IINA 无法加载
 # 此插件，可能是格式错误」，而且和真正的包损坏长得一模一样。
 cp "$ROOT/Info.json" "$STAGE/"
-for f in main.js overlay.html preferences.html; do
+for f in main.js overlay.html preferences.html sidebar.html; do
   [ -f "$ROOT/$f" ] || { echo "pack: 缺少运行时文件 $f" >&2; exit 1; }
   cp "$ROOT/$f" "$STAGE/"
 done

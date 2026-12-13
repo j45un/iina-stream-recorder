@@ -1,0 +1,571 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+  <head>
+    <meta charset="utf-8" />
+    <title>Live Recorder</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --fg: #1d1d1f;
+        --muted: rgba(0, 0, 0, 0.55);
+        --line: rgba(0, 0, 0, 0.11);
+        --card: rgba(0, 0, 0, 0.045);
+        --field: rgba(255, 255, 255, 0.92);
+        --field-border: rgba(0, 0, 0, 0.14);
+        --accent: #0a84ff;
+        --danger: #d70015;
+        --ok: #1a7f37;
+        --warn: #b25000;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --fg: #f5f5f7;
+          --muted: rgba(255, 255, 255, 0.55);
+          --line: rgba(255, 255, 255, 0.13);
+          --card: rgba(255, 255, 255, 0.07);
+          --field: rgba(255, 255, 255, 0.1);
+          --field-border: rgba(255, 255, 255, 0.18);
+          --danger: #ff453a;
+          --ok: #4ac26b;
+          --warn: #e8a33d;
+        }
+      }
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        background: transparent;
+        width: 100%;
+        overflow-x: hidden;
+      }
+      body {
+        font: 12px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue",
+          sans-serif;
+        color: var(--fg);
+        -webkit-user-select: none;
+        user-select: none;
+      }
+      .wrap {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        padding: 12px 12px 22px;
+        box-sizing: border-box;
+        width: 100%;
+      }
+      /* 侧边栏很窄（~300px），任何一处长路径/长文件名都会把 min-content 撑宽，
+       * 整个面板就会横向溢出、右边的按钮被裁掉。所以每个 flex 子项都要能收缩。 */
+      .wrap > * {
+        min-width: 0;
+      }
+      .card {
+        padding: 9px 11px 10px;
+        border-radius: 9px;
+        background: var(--card);
+      }
+      .line {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+      }
+      .dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        flex: none;
+        background: var(--muted);
+      }
+      .card[data-state="rec"] .dot {
+        background: var(--danger);
+        animation: pulse 1.4s ease-in-out infinite;
+      }
+      .card[data-state="starting"] .dot,
+      .card[data-state="stopping"] .dot {
+        background: var(--warn);
+      }
+      @keyframes pulse {
+        0%,
+        100% {
+          opacity: 1;
+        }
+        50% {
+          opacity: 0.3;
+        }
+      }
+      .label {
+        font-weight: 500;
+        font-size: 12px;
+      }
+      .timer {
+        margin-left: auto;
+        font: 12px/1 ui-monospace, "SF Mono", Menlo, monospace;
+        font-variant-numeric: tabular-nums;
+        letter-spacing: 0.3px;
+      }
+      .sub {
+        margin-top: 4px;
+        font-size: 11px;
+        color: var(--muted);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .primary {
+        height: 32px;
+        border: 0;
+        border-radius: 8px;
+        font: inherit;
+        font-weight: 500;
+        color: #fff;
+        background: var(--accent);
+        cursor: pointer;
+      }
+      .primary[data-mode="stop"] {
+        background: var(--danger);
+      }
+      .primary:disabled {
+        opacity: 0.4;
+        cursor: default;
+      }
+      .primary:active:not(:disabled) {
+        filter: brightness(0.92);
+      }
+      .seg {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 2px;
+        padding: 2px;
+        border-radius: 8px;
+        background: var(--card);
+      }
+      .seg button {
+        height: 24px;
+        padding: 0;
+        border: 0;
+        border-radius: 6px;
+        font: inherit;
+        font-size: 11px;
+        color: var(--muted);
+        background: transparent;
+        cursor: pointer;
+      }
+      .seg button.on {
+        color: var(--fg);
+        font-weight: 500;
+        background: var(--field);
+        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+      }
+      .sec {
+        font-size: 10px;
+        font-weight: 500;
+        letter-spacing: 0.4px;
+        color: var(--muted);
+        text-transform: uppercase;
+        margin: 2px 0 -2px;
+      }
+      .dir {
+        padding: 6px 8px;
+        border-radius: 7px;
+        background: var(--card);
+        font-size: 11px;
+        color: var(--muted);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .btns {
+        display: flex;
+        gap: 6px;
+      }
+      .ghost {
+        flex: 1;
+        height: 26px;
+        padding: 0 8px;
+        border: 1px solid var(--field-border);
+        border-radius: 7px;
+        font: inherit;
+        font-size: 11px;
+        color: var(--fg);
+        background: var(--field);
+        cursor: pointer;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .ghost:active {
+        filter: brightness(0.94);
+      }
+      .check {
+        display: flex;
+        align-items: flex-start;
+        gap: 7px;
+        padding: 3px 0;
+        cursor: pointer;
+      }
+      .check input {
+        margin: 1px 0 0;
+        flex: none;
+      }
+      .row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 3px 0;
+      }
+      .row > span {
+        flex: 1;
+      }
+      select {
+        max-width: 150px;
+        padding: 3px 6px;
+        font: inherit;
+        font-size: 11px;
+        color: var(--fg);
+        background: var(--field);
+        border: 1px solid var(--field-border);
+        border-radius: 6px;
+        outline: none;
+      }
+      .foot {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 10px;
+        color: var(--muted);
+        border-top: 1px solid var(--line);
+        padding-top: 8px;
+      }
+      .foot .ff {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .foot .ff.ok {
+        color: var(--ok);
+      }
+      .foot .ff.warn {
+        color: var(--warn);
+      }
+      .foot button {
+        margin-left: auto;
+        flex: none;
+        border: 0;
+        padding: 0;
+        font: inherit;
+        font-size: 10px;
+        color: var(--accent);
+        background: none;
+        cursor: pointer;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <div class="card" id="card" data-state="idle">
+        <div class="line">
+          <span class="dot"></span>
+          <span class="label" id="statusText" data-i18n="status.idle">未在录制</span>
+          <span class="timer" id="timer"></span>
+        </div>
+        <div class="sub" id="sub"></div>
+      </div>
+
+      <button class="primary" id="toggle" data-mode="start" data-i18n="btn.start">
+        开始录制
+      </button>
+
+      <div class="seg" id="seg">
+        <button data-min="0" data-i18n="dur.none">不限</button>
+        <button data-min="30" data-i18n="dur.m30">30 分</button>
+        <button data-min="60" data-i18n="dur.h1">1 时</button>
+        <button data-min="120" data-i18n="dur.h2">2 时</button>
+      </div>
+
+      <div class="sec" data-i18n="sec.save">保存</div>
+      <div class="dir" id="dir"></div>
+      <div class="btns">
+        <button class="ghost" id="choose" data-i18n="dir.choose">选择…</button>
+        <button class="ghost" id="open" data-i18n="dir.open">打开所在文件夹</button>
+      </div>
+
+      <div class="sec" data-i18n="sec.settings">设置</div>
+      <label class="check">
+        <input type="checkbox" id="remux" />
+        <span data-i18n="pref.remux">结束后转封装为 MP4</span>
+      </label>
+      <label class="check">
+        <input type="checkbox" id="pause" />
+        <span data-i18n="pref.pause">暂停时停止录制</span>
+      </label>
+      <label class="check">
+        <input type="checkbox" id="indicator" />
+        <span data-i18n="pref.indicator">录制时显示悬浮标识</span>
+      </label>
+      <label class="check">
+        <input type="checkbox" id="reveal" />
+        <span data-i18n="pref.reveal">结束后在 Finder 中显示</span>
+      </label>
+      <div class="row">
+        <span data-i18n="pref.rotate">画面旋转</span>
+        <select id="rotate">
+          <option value="follow" data-i18n="rot.follow">跟随画面</option>
+          <option value="bake" data-i18n="rot.bake">跟随并重编码</option>
+          <option value="off" data-i18n="rot.off">不旋转</option>
+        </select>
+      </div>
+
+      <div class="foot">
+        <span class="ff" id="ff"></span>
+        <button id="recheck" data-i18n="ff.recheck">重新检测</button>
+      </div>
+    </div>
+
+    <script>
+      (function () {
+        var api = window.iina;
+
+        /* 面板是独立的 JS 上下文，拿不到 main.js 的 I18N，只能自带一份。
+         * tests/simulate.js 会校验两份字典的 key 一一对齐，防止改了一边忘了另一边。 */
+        var I18N = {
+          "zh-Hans": {
+            "status.idle": "未在录制",
+            "status.rec": "录制中",
+            "status.starting": "正在开始…",
+            "status.stopping": "正在保存…",
+            "status.noFile": "没有正在播放的内容",
+            "btn.start": "开始录制",
+            "btn.stop": "停止录制并保存",
+            "dur.none": "不限",
+            "dur.m30": "30 分",
+            "dur.h1": "1 时",
+            "dur.h2": "2 时",
+            "sec.save": "保存",
+            "sec.settings": "设置",
+            "dir.choose": "选择…",
+            "dir.open": "打开所在文件夹",
+            "pref.remux": "结束后转封装为 MP4",
+            "pref.pause": "暂停时停止录制",
+            "pref.indicator": "录制时显示悬浮标识",
+            "pref.reveal": "结束后在 Finder 中显示",
+            "pref.rotate": "画面旋转",
+            "rot.follow": "跟随画面",
+            "rot.bake": "跟随并重编码",
+            "rot.off": "不旋转",
+            "ff.ok": "ffmpeg 已就绪",
+            "ff.missing": "未找到 ffmpeg",
+            "ff.hint": "只有转封装 MP4 需要它，录制本身不依赖",
+            "ff.recheck": "重新检测",
+            "meta.last": "上次：{0}",
+          },
+          en: {
+            "status.idle": "Not recording",
+            "status.rec": "Recording",
+            "status.starting": "Starting…",
+            "status.stopping": "Saving…",
+            "status.noFile": "Nothing is playing",
+            "btn.start": "Start recording",
+            "btn.stop": "Stop and save",
+            "dur.none": "None",
+            "dur.m30": "30m",
+            "dur.h1": "1h",
+            "dur.h2": "2h",
+            "sec.save": "Saving",
+            "sec.settings": "Settings",
+            "dir.choose": "Choose…",
+            "dir.open": "Open folder",
+            "pref.remux": "Remux to MP4 when finished",
+            "pref.pause": "Stop when playback pauses",
+            "pref.indicator": "Show the floating badge",
+            "pref.reveal": "Reveal the file in Finder",
+            "pref.rotate": "Rotation",
+            "rot.follow": "Follow the picture",
+            "rot.bake": "Follow and re-encode",
+            "rot.off": "Leave it alone",
+            "ff.ok": "ffmpeg ready",
+            "ff.missing": "ffmpeg not found",
+            "ff.hint": "Only needed for remuxing to MP4; recording itself does not use it",
+            "ff.recheck": "Check again",
+            "meta.last": "Last: {0}",
+          },
+        };
+
+        var FALLBACK = "en";
+        var lang = FALLBACK;
+        var last = null;
+        var tries = 0;
+
+        function t(key) {
+          var args = Array.prototype.slice.call(arguments, 1);
+          var dict = I18N[lang] || I18N[FALLBACK];
+          var s = dict[key];
+          if (s === undefined) s = I18N[FALLBACK][key];
+          if (s === undefined) return key;
+          return String(s).replace(/\{(\d+)\}/g, function (m, i) {
+            return args[Number(i)] === undefined ? m : String(args[Number(i)]);
+          });
+        }
+
+        function el(id) {
+          return document.getElementById(id);
+        }
+
+        function post(name, data) {
+          try {
+            api.postMessage(name, data || {});
+          } catch (e) {
+            /* webview 已被销毁之类，忽略 */
+          }
+        }
+
+        // 路径太长时从前面截断：目录名在末尾，截头比截尾有用
+        function shortPath(p) {
+          p = String(p || "");
+          return p.length > 34 ? "…" + p.slice(p.length - 33) : p;
+        }
+
+        function applyI18n() {
+          document.documentElement.setAttribute("lang", lang);
+          var nodes = document.querySelectorAll("[data-i18n]");
+          for (var i = 0; i < nodes.length; i++) {
+            nodes[i].textContent = t(nodes[i].getAttribute("data-i18n"));
+          }
+        }
+
+        function render(s) {
+          last = s;
+          if (s.locale && s.locale !== lang) {
+            lang = s.locale;
+            applyI18n();
+          }
+
+          var rec = !!s.recording;
+          var card = el("card");
+          card.setAttribute(
+            "data-state",
+            s.starting ? "starting" : s.stopping ? "stopping" : rec ? "rec" : "idle"
+          );
+
+          var key = s.starting
+            ? "status.starting"
+            : s.stopping
+            ? "status.stopping"
+            : rec
+            ? "status.rec"
+            : s.idle
+            ? "status.noFile"
+            : "status.idle";
+          el("statusText").textContent = t(key);
+          el("timer").textContent = rec ? s.elapsed : "";
+
+          var sub = el("sub");
+          if (rec) {
+            sub.textContent = s.size + (s.file ? " · " + shortPath(s.file) : "");
+            sub.title = s.file || s.size;
+          } else if (s.lastFile) {
+            sub.textContent = t("meta.last", shortPath(s.lastFile));
+            sub.title = s.lastFile;
+          } else {
+            sub.textContent = shortPath(s.dir);
+            sub.title = s.dir;
+          }
+
+          var btn = el("toggle");
+          btn.textContent = rec ? t("btn.stop") : t("btn.start");
+          btn.setAttribute("data-mode", rec ? "stop" : "start");
+          btn.disabled = !!(s.starting || s.stopping || (s.idle && !rec));
+
+          var segs = document.querySelectorAll("#seg button");
+          for (var i = 0; i < segs.length; i++) {
+            var m = Number(segs[i].getAttribute("data-min"));
+            if (m === s.minutes) segs[i].className = "on";
+            else segs[i].className = "";
+          }
+
+          el("dir").textContent = shortPath(s.dir);
+          el("dir").title = s.dir;
+
+          el("remux").checked = !!s.prefs.remuxToMp4;
+          el("pause").checked = !!s.prefs.stopOnPause;
+          el("indicator").checked = !!s.prefs.showIndicator;
+          el("reveal").checked = !!s.prefs.revealInFinder;
+          el("rotate").value = s.prefs.rotateMode;
+
+          var ff = el("ff");
+          ff.textContent = s.ffmpeg.ok ? t("ff.ok") : t("ff.missing");
+          ff.className = "ff " + (s.ffmpeg.ok ? "ok" : "warn");
+          ff.title = s.ffmpeg.ok ? s.ffmpeg.path : t("ff.hint");
+        }
+
+        function hello() {
+          if (last || tries > 12) return;
+          tries++;
+          post("hello");
+          setTimeout(hello, 800);
+        }
+
+        el("toggle").addEventListener("click", function () {
+          post("toggle");
+          this.disabled = true;
+        });
+
+        var segs = document.querySelectorAll("#seg button");
+        for (var i = 0; i < segs.length; i++) {
+          segs[i].addEventListener("click", function () {
+            post("duration", { minutes: Number(this.getAttribute("data-min")) });
+          });
+        }
+
+        function bindPref(id, key) {
+          el(id).addEventListener("change", function () {
+            post("setPref", { key: key, value: this.checked });
+          });
+        }
+        bindPref("remux", "remuxToMp4");
+        bindPref("pause", "stopOnPause");
+        bindPref("indicator", "showIndicator");
+        bindPref("reveal", "revealInFinder");
+
+        el("rotate").addEventListener("change", function () {
+          post("setPref", { key: "rotateMode", value: this.value });
+        });
+        el("choose").addEventListener("click", function () {
+          post("chooseDir");
+        });
+        el("open").addEventListener("click", function () {
+          post("openDir");
+        });
+        el("recheck").addEventListener("click", function () {
+          post("recheck");
+        });
+
+        if (api && api.onMessage) {
+          api.onMessage("state", render);
+          hello();
+        } else {
+          // 在浏览器里单独打开时给一份示例数据，方便看样式
+          render({
+            locale: /^zh/i.test(navigator.language || "") ? "zh-Hans" : "en",
+            recording: true,
+            starting: false,
+            stopping: false,
+            idle: false,
+            elapsed: "00:12:34",
+            size: "128 MB",
+            file: "CCTV5_20261213-0940.ts",
+            lastFile: "",
+            dir: "/Users/you/Movies/IINA Recordings",
+            minutes: 0,
+            prefs: {
+              remuxToMp4: true,
+              rotateMode: "follow",
+              stopOnPause: true,
+              showIndicator: true,
+              revealInFinder: true,
+            },
+            ffmpeg: { ok: true, path: "/opt/homebrew/bin/ffmpeg" },
+          });
+        }
+      })();
+    </script>
+  </body>
+</html>

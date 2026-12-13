@@ -43,7 +43,7 @@ case "$action" in
     rm -rf "$DEV_DIR"
     mkdir -p "$DEV_DIR"
     node "$ROOT/packaging/dev-manifest.mjs" "$ROOT/Info.json" "$DEV_DIR/Info.json"
-    for f in main.js overlay.html preferences.html; do
+    for f in main.js overlay.html preferences.html sidebar.html; do
       [ -f "$ROOT/$f" ] || { echo "dev: 缺少运行时文件 $f" >&2; exit 1; }
       ln -s "$ROOT/$f" "$DEV_DIR/$f"
     done

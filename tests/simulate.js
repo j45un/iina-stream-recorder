@@ -46,6 +46,17 @@ let overlayDropped = 0;
 const overlayListeners = {};
 const OVERLAY_LOAD_DELAY = 120;
 
+// 侧边栏面板：真实实现里 loadFile 会 messageHub.clearListeners()，
+// 所以「先 onMessage 再 loadFile」的写法会让监听全部消失——这里照抄这个行为。
+const sidebarFiles = [];
+const sidebarStates = [];
+const sidebarListeners = {};
+let sidebarLoaded = false;
+let sidebarShown = 0;
+let sidebarHidden = 0;
+// IINA 的 sidebar.loadFile 会先 guard mainWindow.loaded，窗口没好就 throwError
+let windowLoaded = false;
+
 // 转封装相关
 const ffmpegCalls = [];
 // 让第二趟 ffmpeg 失败：用来验证失败路径不会留下半成品 MP4
@@ -280,6 +291,31 @@ const iina = {
       overlayShown = false;
     },
   },
+  sidebar: {
+    loadFile: (p) => {
+      if (!windowLoaded) {
+        throw new Error("sidebar.loadFile called when window is not available");
+      }
+      sidebarFiles.push(p);
+      // IINA: JavascriptAPISidebarView.loadFile 内部 messageHub.clearListeners()
+      for (const k of Object.keys(sidebarListeners)) delete sidebarListeners[k];
+      sidebarLoaded = true;
+    },
+    show: () => {
+      sidebarShown++;
+    },
+    hide: () => {
+      sidebarHidden++;
+    },
+    postMessage: (name, data) => {
+      if (!sidebarLoaded) return;
+      if (name === "state") sidebarStates.push(data);
+    },
+    onMessage: (name, cb) => {
+      if (!sidebarLoaded) return; // 窗口/页面没加载好时注册不上
+      sidebarListeners[name] = cb;
+    },
+  },
   console: {
     log: (m) => calls.push(["log", m]),
     warn: (m) => calls.push(["warn", m]),
@@ -386,6 +422,40 @@ function sleep(ms) {
       "设置页引用的 key 都有定义（共 " + usedKeys.length + " 处，缺失：" + JSON.stringify(missing) + "）"
     );
   }
+
+  // 侧边栏面板是第三个独立的 JS 上下文，同样自带一份字典
+  const sideHtml = fs.readFileSync(path.join(rootDir, "sidebar.html"), "utf8");
+  const sideDict = extractDict(sideHtml, "var I18N = {", "var FALLBACK");
+  assert(!!sideDict, "sidebar.html 里能找到 I18N 表");
+  if (sideDict) {
+    const zh = Object.keys(sideDict["zh-Hans"] || {}).sort();
+    const en = Object.keys(sideDict.en || {}).sort();
+    assert(
+      JSON.stringify(zh) === JSON.stringify(en),
+      "面板中英文 key 完全对齐（缺失：" +
+        JSON.stringify(zh.filter((k) => en.indexOf(k) < 0).concat(en.filter((k) => zh.indexOf(k) < 0))) +
+        "）"
+    );
+    const usedKeys = [];
+    const re = /data-i18n(?:-html|-placeholder)?="([^"]+)"/g;
+    let mm;
+    while ((mm = re.exec(sideHtml))) usedKeys.push(mm[1]);
+    const missing = usedKeys.filter((k) => (sideDict.en || {})[k] === undefined);
+    assert(
+      missing.length === 0,
+      "面板引用的 key 都有定义（共 " + usedKeys.length + " 处，缺失：" + JSON.stringify(missing) + "）"
+    );
+  }
+
+  const info = JSON.parse(fs.readFileSync(path.join(rootDir, "Info.json"), "utf8"));
+  assert(
+    !!(info.sidebarTab && info.sidebarTab.name),
+    "Info.json 声明了 sidebarTab（否则 IINA 不会挂出标签页）"
+  );
+  assert(
+    !!(info.localized && info.localized["zh-Hans"] && info.localized["zh-Hans"].sidebarTab),
+    "sidebarTab 有中文标题"
+  );
 
   const toggle = menuItems.find((i) => /录制直播/.test(i.title));
   assert(!!toggle, "找到「开始录制直播」菜单项");
@@ -732,6 +802,67 @@ function sleep(ms) {
     prefs.outputDir === "/Users/test/Chosen Folder",
     "选完目录存的是路径字符串：" + JSON.stringify(prefs.outputDir)
   );
+
+  // ---- 侧边栏面板 ----
+  // 面板的 webview 要等窗口建好才能 loadFile（IINA 里 loadFile 先 guard
+  // mainWindow.loaded），所以插件只能挂 iina.window-loaded，不能启动时直接调。
+  assert(!!handlers["iina.window-loaded"], "订阅了 iina.window-loaded（面板加载时机）");
+  assert(sidebarFiles.length === 0, "窗口没加载完之前不调 loadFile（IINA 会抛异常）");
+  windowLoaded = true;
+  handlers["iina.window-loaded"]();
+  await sleep(30);
+  assert(
+    sidebarFiles.length === 1 && sidebarFiles[0] === "sidebar.html",
+    "窗口加载后加载 sidebar.html：" + JSON.stringify(sidebarFiles)
+  );
+  ["hello", "toggle", "setPref", "duration", "chooseDir", "openDir", "recheck"].forEach(
+    function (name) {
+      assert(!!sidebarListeners[name], "面板消息已订阅：" + name);
+    }
+  );
+
+  sidebarListeners.hello();
+  await sleep(30);
+  assert(sidebarStates.length > 0, "页面 hello 后立刻收到首帧状态");
+  const sIdle = sidebarStates[sidebarStates.length - 1];
+  assert(sIdle.recording === false && sIdle.idle === false, "首帧状态：未录制、有播放内容");
+  assert(typeof sIdle.dir === "string" && sIdle.dir.length > 0, "首帧状态带保存目录：" + sIdle.dir);
+
+  sidebarListeners.toggle();
+  await sleep(300);
+  assert(/^\/Users\/test\//.test(recordPath), "面板按钮能开始录制：" + recordPath);
+  assert(sidebarStates[sidebarStates.length - 1].recording === true, "面板收到录制中状态");
+
+  sidebarListeners.toggle();
+  await sleep(1500);
+  assert(sidebarStates[sidebarStates.length - 1].recording === false, "面板收到已停止状态");
+
+  const remuxBefore = !!prefs.remuxToMp4;
+  sidebarListeners.setPref({ key: "remuxToMp4", value: !remuxBefore });
+  await sleep(30);
+  assert(!!prefs.remuxToMp4 === !remuxBefore, "面板能改常用设置（remuxToMp4）");
+  sidebarListeners.setPref({ key: "outputDir", value: "/tmp/evil" });
+  await sleep(30);
+  assert(prefs.outputDir !== "/tmp/evil", "面板不能写白名单以外的偏好");
+
+  sidebarListeners.duration({ minutes: 30 });
+  await sleep(30);
+  assert(
+    sidebarStates[sidebarStates.length - 1].minutes === 30,
+    "面板能设定时停止（30 分钟）"
+  );
+
+  await sidebarListeners.chooseDir();
+  assert(
+    prefs.outputDir === "/Users/test/Chosen Folder",
+    "面板选择目录写回偏好：" + JSON.stringify(prefs.outputDir)
+  );
+
+  const panelItem = menuItems.find((i) => i.title === "录制面板");
+  assert(!!panelItem, "菜单里有「录制面板」入口");
+  panelItem.action();
+  await sleep(30);
+  assert(sidebarShown === 1, "点菜单会打开侧边栏面板");
 
   // 语言切换：偏好改成 en 后，下一次菜单重建应整体变英文（菜单签名里带 locale）
   prefs.language = "en";

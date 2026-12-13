@@ -7,6 +7,9 @@
 // mpv's own recorder keeps writing exactly the bytes the player is reading.
 
 const { core, event, mpv, menu, utils, file, preferences, overlay } = iina;
+// `iina.sidebar` 只有 IINA 1.5 起才有；老版本解构出来就是 undefined，下面用
+// sidebarSupported() 兜住，不能直接 iina.sidebar.loadFile 否则老版本一开就抛。
+const sidebar = iina.sidebar;
 const log = iina.console;
 
 const REC_PROP = "stream-record";
@@ -47,6 +50,11 @@ const state = {
   overlayAckCount: 0,
   overlayPaints: 0,
   pauseWarned: false,
+  panelRequested: false, // sidebar.loadFile() has been issued
+  panelBound: false, // sidebar.onMessage listeners registered (after loadFile)
+  panelPageSeen: false, // the panel page sent "hello"
+  panelShown: 0,
+  panelWarned: false, // 只记一次「等窗口」的日志，别每 500ms 刷一行
 };
 
 /* ------------------------------------------------------------------ *
@@ -161,6 +169,15 @@ function basename(p) {
   return i >= 0 ? String(p).slice(i + 1) : String(p || "");
 }
 
+// utils.chooseFile 正常 resolve 出路径字符串，但个别版本/多选场景会回数组或
+// { path } / { url } 对象。菜单和侧边栏面板都走这里，免得两处各写一遍归一化。
+function normalizeDirChoice(dir) {
+  if (dir && typeof dir !== "string") {
+    dir = Array.isArray(dir) ? dir[0] : dir.path || dir.url || "";
+  }
+  return dir ? String(dir) : "";
+}
+
 /* ------------------------------------------------------------------ *
  * Localization
  *
@@ -180,6 +197,7 @@ const I18N = {
   "zh-Hans": {
     "m.start": "开始录制直播",
     "m.stop": "停止录制并保存",
+    "m.panel": "录制面板",
     "m.duration": "定时停止",
     "m.durNone": "不限时",
     "m.durMin": "{0} 分钟",
@@ -221,6 +239,7 @@ const I18N = {
     "o.dirTitle": "选择录制保存目录",
     "o.dirOpenFailed": "打不开目录：{0}",
     "o.overlayUnavailable": "悬浮指示层不可用，请重启 IINA 后重试（录制不受影响）",
+    "o.panelUnavailable": "当前 IINA 版本不支持插件侧边栏面板（需要 IINA 1.5 或更新），请从插件菜单操作",
     "o.overlayHidden": "悬浮指示层可能未显示（录制不受影响）",
     "o.selfTest": "悬浮层自检：{0}",
 
@@ -249,6 +268,7 @@ const I18N = {
   en: {
     "m.start": "Start Recording",
     "m.stop": "Stop and Save",
+    "m.panel": "Recording Panel",
     "m.duration": "Auto-Stop",
     "m.durNone": "No limit",
     "m.durMin": "{0} min",
@@ -290,6 +310,7 @@ const I18N = {
     "o.dirTitle": "Choose a folder for recordings",
     "o.dirOpenFailed": "Cannot open {0}",
     "o.overlayUnavailable": "Indicator unavailable — restart IINA and retry (recording is unaffected)",
+    "o.panelUnavailable": "This IINA build has no plugin sidebar panel (needs IINA 1.5+) — use the plugin menu instead",
     "o.overlayHidden": "Indicator may not be visible (recording is unaffected)",
     "o.selfTest": "Indicator self-test: {0}",
 
@@ -812,6 +833,7 @@ function startTicker() {
     // every second both delivers the elapsed/size update and heals the badge if the
     // webview finished loading late.
     paintOverlay();
+    pushPanel();
   }, 1000);
 }
 
@@ -820,6 +842,197 @@ function stopTicker() {
     clearInterval(state.tickTimer);
     state.tickTimer = null;
   }
+}
+
+/* ------------------------------------------------------------------ *
+ * Sidebar panel
+ * ------------------------------------------------------------------ */
+
+// IINA 1.5 起每个插件可以在「插件」侧边栏里挂一个自己的标签页（Info.json 的
+// sidebarTab）。面板是独立的 WKWebView，拿不到 IINA API，只能靠 postMessage 和这里
+// 通信。两处和 overlay 不一样，必须照 IINA 的实现来：
+//   1. JavascriptAPISidebarView.loadFile 先 guard `mainWindow.loaded`，窗口没加载完
+//      直接 throwError —— 所以只在 iina.window-loaded 之后调用；
+//   2. loadFile 内部会 messageHub.clearListeners()，所以 onMessage 必须排在它之后，
+//      写反了消息永远收不到。
+const PANEL_PREF_KEYS = [
+  "remuxToMp4",
+  "rotateMode",
+  "stopOnPause",
+  "showIndicator",
+  "revealInFinder",
+];
+
+function sidebarSupported() {
+  return !!(sidebar && sidebar.loadFile && sidebar.postMessage && sidebar.onMessage && sidebar.show);
+}
+
+function panelPrefs() {
+  return {
+    remuxToMp4: !!pref("remuxToMp4", false),
+    rotateMode: String(pref("rotateMode", "follow") || "follow"),
+    stopOnPause: pref("stopOnPause", true) !== false,
+    showIndicator: pref("showIndicator", true) !== false,
+    revealInFinder: pref("revealInFinder", true) !== false,
+  };
+}
+
+function panelMinutes() {
+  let minutes = 0;
+  try {
+    minutes = state.durationExplicit
+      ? state.durationLimit / 60
+      : Number(pref("defaultDuration", 0)) || 0;
+  } catch (e) {
+    minutes = 0;
+  }
+  return Math.round(minutes);
+}
+
+// 面板要的东西一次给全：它没有自己的 IINA API，每渲染一个字段都得靠这条消息。
+function panelState() {
+  const seconds = state.active ? (Date.now() - state.sessionStartedAt) / 1000 : 0;
+  const ff = resolveFfmpeg();
+  let dir = state.dir || String(pref("outputDir", "") || "");
+  if (!dir) dir = expand("~/Movies/IINA Recordings");
+  return {
+    locale: currentLocale(),
+    recording: !!state.active,
+    starting: !!state.starting,
+    stopping: !!state.stopping,
+    idle: !!core.status.idle,
+    elapsed: formatDuration(seconds),
+    size: formatBytes(state.displaySize),
+    file: state.path ? basename(state.path) : "",
+    lastFile: state.lastFile ? basename(state.lastFile) : "",
+    dir: dir,
+    minutes: panelMinutes(),
+    prefs: panelPrefs(),
+    ffmpeg: { ok: !!ff, path: ff ? String(ff) : "" },
+  };
+}
+
+function pushPanel() {
+  if (!sidebarSupported() || !state.panelRequested) return;
+  try {
+    sidebar.postMessage("state", panelState());
+  } catch (e) {
+    log.warn("sidebar.postMessage failed: " + e);
+  }
+}
+
+function requestPanel() {
+  if (!sidebarSupported()) return false;
+  if (state.panelRequested) return true;
+  try {
+    sidebar.loadFile("sidebar.html");
+  } catch (e) {
+    // 窗口还没加载完时 IINA 会抛；iina.window-loaded 之后会再试一次
+    if (!state.panelWarned) {
+      state.panelWarned = true;
+      dbg("sidebar.loadFile deferred: " + e);
+    }
+    return false;
+  }
+  state.panelRequested = true;
+  bindPanelMessages();
+  dbg("sidebar.loadFile(sidebar.html) issued");
+  return true;
+}
+
+// 只挂 iina.window-loaded 还不够稳：插件是在 player 初始化时加载的，如果那一刻窗口
+// 已经建好，事件早就过去了，标签页会一直空着。所以再补一条短轮询，直到 loadFile 成功。
+let panelLoadTries = 0;
+function tryLoadPanel() {
+  if (state.panelRequested || !sidebarSupported()) return;
+  if (requestPanel()) return;
+  if (panelLoadTries++ < 24) setTimeout(tryLoadPanel, 500);
+}
+
+function bindPanelMessages() {
+  if (state.panelBound) return;
+  state.panelBound = true;
+  try {
+    sidebar.onMessage("hello", function () {
+      state.panelPageSeen = true;
+      dbg("panel hello");
+      pushPanel();
+    });
+    sidebar.onMessage("toggle", function () {
+      if (state.stopping) {
+        osd(t("o.savingPrev"));
+        return;
+      }
+      if (state.active) stopRecording("panel");
+      else startRecording("panel");
+    });
+    sidebar.onMessage("setPref", function (data) {
+      const key = data && data.key;
+      if (PANEL_PREF_KEYS.indexOf(key) < 0) return; // 面板不能写任意偏好
+      try {
+        preferences.set(key, data.value);
+        preferences.sync();
+      } catch (e) {
+        log.warn("panel setPref failed: " + e);
+      }
+      rebuildMenu();
+      pushPanel();
+    });
+    sidebar.onMessage("duration", function (data) {
+      setDuration(Number(data && data.minutes) || 0);
+      pushPanel();
+    });
+    sidebar.onMessage("chooseDir", async function () {
+      let dir = "";
+      try {
+        dir = await utils.chooseFile(t("o.dirTitle"), { chooseDir: true });
+      } catch (e) {
+        log.warn("chooseFile failed: " + e);
+      }
+      dir = normalizeDirChoice(dir);
+      if (dir) {
+        preferences.set("outputDir", dir);
+        try {
+          preferences.sync();
+        } catch (e) {
+          /* ignore */
+        }
+        osd(t("o.dirSet", dir));
+      }
+      pushPanel();
+    });
+    sidebar.onMessage("openDir", function () {
+      revealLast();
+      pushPanel();
+    });
+    sidebar.onMessage("recheck", function () {
+      recordFfmpegState(true);
+      rebuildMenu();
+      pushPanel();
+    });
+  } catch (e) {
+    state.panelBound = false;
+    log.warn("sidebar.onMessage failed: " + e);
+  }
+}
+
+function showPanel() {
+  if (!sidebarSupported()) {
+    osd(t("o.panelUnavailable"));
+    return;
+  }
+  requestPanel();
+  try {
+    sidebar.show();
+  } catch (e) {
+    log.warn("sidebar.show failed: " + e);
+    osd(t("o.panelUnavailable"));
+    return;
+  }
+  state.panelShown++;
+  // 页面可能刚创建还没 ready；页面自己的 hello 会再要一次，这里补两拍兜住
+  setTimeout(pushPanel, 250);
+  setTimeout(pushPanel, 900);
 }
 
 /* ------------------------------------------------------------------ *
@@ -889,6 +1102,7 @@ async function startRecording(reason) {
     rebuildMenu();
     showOverlay();
     startTicker();
+    pushPanel();
 
     osd(t("o.started", basename(path)));
     log.log("recording to " + path + (reason ? " (" + reason + ")" : ""));
@@ -988,6 +1202,7 @@ async function stopRecording(reason, silent) {
   state.durationExplicit = false;
   rebuildMenu();
   hideOverlay();
+  pushPanel(); // 面板立刻显示「正在保存…」，别等 1 秒的 ticker
 
   await sleep(400);
 
@@ -1031,6 +1246,7 @@ async function stopRecording(reason, silent) {
   }
 
   state.stopping = false;
+  pushPanel();
 }
 
 async function restartSegment() {
@@ -1390,6 +1606,18 @@ function revealPath(p) {
   return false;
 }
 
+// 「打开所在文件夹」的共用实现：优先定位最近一次录制的文件，没有记录就退回目录本身。
+function revealLast() {
+  if (state.lastFile && file.exists(state.lastFile)) {
+    if (revealPath(state.lastFile)) return true;
+  }
+  const dir = state.dir || String(pref("outputDir", "") || "");
+  const target = dir ? expand(dir) : expand("~/Movies/IINA Recordings");
+  if (revealPath(target)) return true;
+  osd(t("o.dirOpenFailed", target));
+  return false;
+}
+
 // Delete a file for real. iina.file.delete() refuses anything outside @tmp / @data
 // ("file.delete can only be called for @tmp and @data files"), and file.trash() leaves
 // the payload in the Trash. Shelling out to /bin/rm works for any path the plugin can
@@ -1529,6 +1757,10 @@ function buildMenuItems() {
     )
   );
 
+  // 面板是控制条按钮之外最接近「一键入口」的东西：IINA 不开放控制条按钮给插件，
+  // 但侧边栏标签页是官方支持的（Info.json 的 sidebarTab），摆在一级菜单里才好找。
+  menu.addItem(menu.item(t("m.panel"), showPanel));
+
   const durationMenu = menu.item(t("m.duration"));
   [
     { minutes: 0, label: t("m.durNone") },
@@ -1548,7 +1780,11 @@ function buildMenuItems() {
   });
   menu.addItem(durationMenu);
 
-  menu.addItem(
+  // 一级菜单只留「开始/停止、录制面板、定时停止、录制选项」四项（缺 ffmpeg 时多一条
+  // 安装提示，正好用满 IINA 的 5 项上限）。录制状态挪进选项里——面板已经实时显示，
+  // 菜单里再占一格不值得。
+  const optionsMenu = menu.item(t("m.options"));
+  optionsMenu.addSubMenuItem(
     menu.item(t("m.status"), function () {
       if (!state.active) {
         osd(t("o.notRecording"));
@@ -1561,10 +1797,6 @@ function buildMenuItems() {
       });
     })
   );
-
-  // Everything used occasionally lives in one submenu so the top level stays at four
-  // items — that is what keeps the whole plugin inside a single visual group.
-  const optionsMenu = menu.item(t("m.options"));
   optionsMenu.addSubMenuItem(
     menu.item(t("m.chooseDir"), async function () {
       let dir = "";
@@ -1576,12 +1808,9 @@ function buildMenuItems() {
       } catch (e) {
         log.warn("chooseFile failed: " + e);
       }
-      // 防御：个别版本/多选场景可能回数组或 { path } 对象
-      if (dir && typeof dir !== "string") {
-        dir = Array.isArray(dir) ? dir[0] : dir.path || dir.url || "";
-      }
+      dir = normalizeDirChoice(dir);
       if (!dir) return;
-      preferences.set("outputDir", String(dir));
+      preferences.set("outputDir", dir);
       try {
         preferences.sync();
       } catch (e) {
@@ -1594,12 +1823,7 @@ function buildMenuItems() {
     menu.item(t("m.openDir"), function () {
       // 优先定位到最近一次录制的文件：打开所在文件夹的同时把它选中，用户一眼就能
       // 找到刚录的东西。没有录制记录时退回目录本身。
-      if (state.lastFile && file.exists(state.lastFile)) {
-        if (revealPath(state.lastFile)) return;
-      }
-      const dir = state.dir || String(pref("outputDir", "") || "");
-      const target = dir ? expand(dir) : expand("~/Movies/IINA Recordings");
-      if (!revealPath(target)) osd(t("o.dirOpenFailed", target));
+      revealLast();
     })
   );
   // Troubleshooting aid: the badge lives in a WKWebView, so there is no way to tell from
@@ -1674,6 +1898,13 @@ function registerEvents() {
 
   event.on("iina.plugin-overlay-loaded", handleOverlayLoaded);
 
+  // 侧边栏面板的 webview 要等窗口建好才能 loadFile（IINA 里 loadFile 会先 guard
+  // mainWindow.loaded），所以这里只挂事件，不在启动阶段直接调。
+  event.on("iina.window-loaded", function () {
+    dbg("iina.window-loaded");
+    requestPanel();
+  });
+
   event.on("mpv.pause.changed", handlePauseChanged);
 }
 
@@ -1685,7 +1916,11 @@ applyMenu(true); // 只建 item，不刷新菜单（启动阶段刷新会重入 
 setTimeout(function () {
   menuBooted = true;
 }, 1000);
+// Reset the diagnostic trail per launch so it always describes the current run.
+// 必须放在 tryLoadPanel() 之前，否则面板那几行会被这里清掉。
+debugLines = [];
 registerEvents();
+tryLoadPanel();
 log.log("Live Recorder loaded");
 
 // The language preference has no change event, so poll it: switching language in the
@@ -1732,13 +1967,13 @@ setTimeout(function () {
   }
   osd(t("o.ffmpegMissingHint"));
 }, 6000);
-// Reset the diagnostic trail per launch so it always describes the current run.
-debugLines = [];
 dbg(
   "boot: overlay=" +
     (overlaySupported() ? "yes" : "no") +
     " indicator=" +
     (indicatorEnabled() ? "on" : "off") +
+    " sidebar=" +
+    (sidebarSupported() ? "yes" : "no") +
     " data=" +
     (debugLogPath() || "?")
 );
