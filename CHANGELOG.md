@@ -2,6 +2,16 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [1.0.8] — 2026-12-15
+
+### 修复
+
+- **推流结束或手动暂停后录制不自动停止**。表现是弹出提示（「播放已暂停，录制不会自动停止」），但录制一直挂着，直到手动点停止。两个根因：
+  - `looksLive()` 用「网络资源且 `duration` 未知」判断直播，但 mpv 对直播流照样给出 `duration`：HTTP-FLV 直播会随时间递增（实测 4.2 → 5.2 → 6.2 …），HLS 直播是当前播放列表窗口长度。于是暂停时 `looksLive()` 恒为 false，3 秒收尾分支永远进不去。现在改为按「是否网络资源」判断：网络流暂停 3 秒后收尾，本地文件不受影响
+  - IINA 默认 `keep-open=yes`：推流结束时 mpv 停在最后一帧并自己置 `pause=true`，文件不卸载，IINA 1.5.2 不会给插件发 `mpv.end-file`，原来的 `end-file` 监听收不到。现在在 `pause.changed` 和 watchdog 里检查 `mpv.getFlag("eof-reached")`，推流结束立即停止并保存（不等 3 秒宽限）
+  - 连带修复「打开网络流自动录制」（`autoStart`）：同样被 `looksLive()` 挡住，带 `duration` 的直播流不会自动开录
+- OSD 文案同步：暂停但不会自动停录时提示「播放已暂停，录制不会自动停止」
+
 ## [1.0.7] — 2026-12-13
 
 ### 新增

@@ -216,7 +216,7 @@ const I18N = {
     "o.startFailed": "录制启动失败：无法设置录制路径",
     "o.started": "开始录制：{0}",
     "o.timeLimit": "已到定时时长，正在停止录制",
-    "o.pauseNotLive": "播放已暂停，录制会随之暂停（mpv 只在读取数据时写入）",
+    "o.pauseNotLive": "播放已暂停，录制不会自动停止",
     "o.pauseStopping": "已暂停，3 秒后自动停止并保存（继续播放可取消）",
     "o.pauseResumed": "已继续播放，录制继续",
     "o.noData": "录制未产生数据：该流可能不支持直接录制",
@@ -287,7 +287,7 @@ const I18N = {
     "o.startFailed": "Could not start recording: unable to set the output path",
     "o.started": "Recording: {0}",
     "o.timeLimit": "Time limit reached — stopping",
-    "o.pauseNotLive": "Paused — recording pauses too (mpv only writes while reading)",
+    "o.pauseNotLive": "Paused — recording will not stop automatically",
     "o.pauseStopping": "Paused — stopping and saving in 3s (resume to cancel)",
     "o.pauseResumed": "Resumed — still recording",
     "o.noData": "No data written: this stream may not support direct recording",
@@ -1135,20 +1135,43 @@ function clearPauseTimer() {
   }
 }
 
-// A network resource with no known duration is treated as a live stream.
-function looksLive() {
-  if (!core.status.isNetworkResource) return false;
-  const duration = core.status.duration;
-  return !duration || !isFinite(duration) || duration <= 0;
+// 直播流在 mpv 里并不是「时长未知」：HTTP-FLV 直播的 duration 会随时间递增（实测
+// 4.2 → 5.2 → 6.2 …），HLS 直播则是当前播放列表窗口的长度，都有正数返回值。
+// 所以不能拿 duration 判断是不是直播，否则暂停收尾和自动开录永远不会触发。
+// 判据改用「是否网络资源」：本地文件暂停不会停录，网络流（FLV/HLS/RTMP…）会。
+function isNetworkStream() {
+  try {
+    return !!core.status.isNetworkResource;
+  } catch (e) {
+    return false;
+  }
+}
+
+// IINA 默认 keep-open=yes：推流结束时 mpv 停在最后一帧并自己置 pause=true，文件
+// 不会被卸载，所以 IINA 1.5.2 不会给插件发 mpv.end-file（实测）。此时唯一可靠的
+// 信号是 mpv 的 eof-reached 属性。
+function eofReached() {
+  try {
+    return !!mpv.getFlag("eof-reached");
+  } catch (e) {
+    return false;
+  }
 }
 
 function handlePauseChanged() {
   if (!state.active) return;
 
   if (core.status.paused) {
+    // 推流已经结束：立即收尾，不用等暂停的 3 秒宽限（也等不来 resume）。
+    if (eofReached()) {
+      log.log("eof reached, stopping recording");
+      stopRecording("eof");
+      return;
+    }
+
     // A paused mpv stops reading, so the recorder writes nothing. Keeping the
     // session "recording" only inflates the elapsed time, so finish the file.
-    if (!pref("stopOnPause", true) || !looksLive()) {
+    if (!pref("stopOnPause", true) || !isNetworkStream()) {
       if (!state.pauseWarned) {
         state.pauseWarned = true;
         osd(t("o.pauseNotLive"));
@@ -1283,6 +1306,15 @@ function stopWatchdog() {
 
 async function watchdogTick() {
   if (!state.active || !state.path) return;
+
+  // 推流结束但 pause.changed 没来的情况（例如用户关了 keep-open-pause，或暂停事件
+  // 早于录制启动）：watchdog 发现 eof-reached 就收尾，别让它挂成假录制。
+  if (eofReached()) {
+    log.log("eof reached (watchdog), stopping recording");
+    await stopRecording("eof");
+    return;
+  }
+
   const size = await getFileSize(state.path);
   if (size < 0) return; // stat failed — stay quiet
 
@@ -1880,7 +1912,7 @@ function registerEvents() {
     rebuildMenu();
 
     if (!pref("autoStart", false)) return;
-    if (looksLive()) {
+    if (isNetworkStream()) {
       setTimeout(function () {
         startRecording("auto");
       }, 800);

@@ -34,6 +34,8 @@ let diskPlistContent = "";
 
 let recordPath = "";
 let fileFormat = "mpegts";
+// 模拟 mpv 的 eof-reached（推流结束时为 true；keep-open 下不会触发 end-file）
+let eofReachedFlag = false;
 let menuItems = [];
 const overlayFiles = [];
 const overlayStates = [];
@@ -109,6 +111,10 @@ const iina = {
       if (k === "video-params/rotate") return rotateContainer;
       if (k === "video-rotate") return rotateUser;
       return 0;
+    },
+    getFlag: (k) => {
+      if (k === "eof-reached") return eofReachedFlag;
+      return false;
     },
     set: (k, v) => {
       if (k === "stream-record") {
@@ -591,6 +597,73 @@ function sleep(ms) {
   toggle.action();
   await sleep(900);
   assert(recordPath === "", "清理：停止录制");
+
+  // ---- 回归：直播流也有 duration，不能因此被当成点播 ----
+  // 起因：looksLive() 原来用「网络资源且 duration 未知」判断直播，但 mpv 对 HTTP-FLV
+  // 直播会给出递增的 duration（4.2 → 5.2 → …），HLS 直播给的是窗口长度。结果暂停时
+  // 只弹一句「录制不会自动停止」的提示，3 秒收尾永远不触发（推流结束同样不触发）。
+  iina.core.status.paused = false;
+  iina.core.status.duration = 12.5;
+  toggle.action();
+  await sleep(300);
+  iina.core.status.duration = 16.2;
+  iina.core.status.paused = true;
+  handlers["mpv.pause.changed"]();
+  await sleep(3700);
+  assert(recordPath === "", "直播流带 duration 时，暂停 3 秒后仍自动停止并保存");
+  iina.core.status.duration = 0;
+
+  // 本地文件暂停不停录（保留原有行为）
+  iina.core.status.paused = false;
+  iina.core.status.isNetworkResource = false;
+  toggle.action();
+  await sleep(300);
+  iina.core.status.paused = true;
+  handlers["mpv.pause.changed"]();
+  await sleep(3400);
+  assert(recordPath !== "", "本地文件暂停不会自动停止录制");
+  iina.core.status.paused = false;
+  iina.core.status.isNetworkResource = true;
+  handlers["mpv.pause.changed"]();
+  toggle.action();
+  await sleep(900);
+  assert(recordPath === "", "清理：本地文件场景停止录制");
+
+  // ---- 回归：推流结束（EOF）在 keep-open 下没有 mpv.end-file ----
+  // IINA 默认 keep-open=yes：mpv 停在最后一帧并自己置 pause=true，文件不卸载，IINA 不给
+  // 插件发 mpv.end-file。插件必须靠 eof-reached 立即收尾，而不是等暂停的 3 秒宽限。
+  iina.core.status.paused = false;
+  eofReachedFlag = false;
+  toggle.action();
+  await sleep(300);
+  eofReachedFlag = true;
+  iina.core.status.paused = true;
+  handlers["mpv.pause.changed"]();
+  await sleep(900);
+  assert(recordPath === "", "推流结束（eof-reached）立即停止录制，不等 3 秒");
+  eofReachedFlag = false;
+
+  // ---- EOF 兜底：pause.changed 没来时 watchdog 也要收尾 ----
+  iina.core.status.paused = false;
+  eofReachedFlag = false;
+  toggle.action();
+  await sleep(300);
+  eofReachedFlag = true;
+  await sleep(6200);
+  assert(recordPath === "", "watchdog 兜底：eof-reached 为真时也会停止录制");
+  eofReachedFlag = false;
+
+  // ---- autoStart：带 duration 的网络流也要自动开录 ----
+  prefs.autoStart = true;
+  iina.core.status.duration = 30;
+  handlers["iina.file-loaded"]();
+  await sleep(1300);
+  assert(recordPath !== "", "autoStart 对带 duration 的网络流也生效");
+  prefs.autoStart = false;
+  iina.core.status.duration = 0;
+  toggle.action();
+  await sleep(900);
+  assert(recordPath === "", "清理：autoStart 场景停止录制");
 
   // 启动 1 秒后 menuBooted 才置位；此后的状态变化才允许刷新菜单（标题才能跟着变）
   assert(
