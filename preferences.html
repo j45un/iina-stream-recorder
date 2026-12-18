@@ -191,6 +191,16 @@
     </div>
 
     <div class="check">
+      <input id="includeCache" type="checkbox" />
+      <label for="includeCache">
+        <span data-i18n="cache.title">从当前播放位置起录（含已缓存内容）</span>
+        <span class="help" style="display: block" data-i18n="cache.help"
+          >点击开始时先用 mpv 的 dump-cache 把进度条位置到缓存末尾这一段导出，再续录实时数据，结束时拼在一起——录到的内容从你正在看的位置开始，而不是从实时边缘开始（实际起点会落在之前最近的关键帧）。只在开启「结束后转封装为 MP4」且找到 ffmpeg 时生效；缓存里没有领先数据或导出失败会自动退回从新包开始录。dump-cache 仍是 mpv 的实验特性，缓存很大时点击瞬间可能卡顿一下。</span
+        >
+      </label>
+    </div>
+
+    <div class="check">
       <input id="showIndicator" type="checkbox" />
       <label for="showIndicator">
         <span data-i18n="ind.title">录制时显示悬浮指示层</span>
@@ -311,6 +321,9 @@
             "sec.behaviour": "录制行为",
             "dur.title": "默认录制时长（分钟）",
             "dur.help": "0 表示不限时。录制过程中也可以从菜单临时指定 30 / 60 / 120 分钟。",
+            "cache.title": "从当前播放位置起录（含已缓存内容）",
+            "cache.help":
+              "点击开始时先用 mpv 的 dump-cache 把进度条位置到缓存末尾这一段导出，再续录实时数据，结束时拼在一起——录到的内容从你正在看的位置开始，而不是从实时边缘开始（实际起点会落在之前最近的关键帧）。只在开启「结束后转封装为 MP4」且找到 ffmpeg 时生效；缓存里没有领先数据或导出失败会自动退回从新包开始录。dump-cache 仍是 mpv 的实验特性，缓存很大时点击瞬间可能卡顿一下。",
             "ind.title": "录制时显示悬浮指示层",
             "ind.help":
               "画面右上角显示「● REC 00:12:34 · 128 MB」小胶囊，只在录制中出现。它画在视频之上，不会进入录制文件——stream-record 写的是源流数据包，不是渲染画面。",
@@ -364,6 +377,9 @@
             "sec.behaviour": "Recording",
             "dur.title": "Default duration (minutes)",
             "dur.help": "0 means no limit. You can also pick 30 / 60 / 120 minutes from the menu while recording.",
+            "cache.title": "Start from the current playback position (include buffered data)",
+            "cache.help":
+              'When you hit start, mpv\'s dump-cache first exports the span from the progress-bar position to the end of the demuxer cache, then stream-record continues with live data and the two parts are joined at the end — so the recording begins where you are watching rather than at the live edge (the actual start snaps back to the nearest earlier keyframe). Only works when "Remux to MP4 when finished" is on and ffmpeg is found; if nothing is buffered ahead or the dump fails it falls back to recording from new packets. dump-cache is still an experimental mpv feature and may briefly freeze the player when the cache is large.',
             "ind.title": "Show the floating indicator while recording",
             "ind.help":
               'A small "● REC 00:12:34 · 128 MB" pill in the top-right corner, only while recording. It is drawn above the video and never lands in the file — stream-record writes source packets, not rendered frames.',
@@ -573,6 +589,7 @@
 
         bindCheck("autoResume", "autoResume", true);
         bindCheck("stopOnPause", "stopOnPause", true);
+        bindCheck("includeCache", "includeCache", true);
         bindCheck("showIndicator", "showIndicator", true);
         bindCheck("autoStart", "autoStart", false);
         bindCheck("remuxToMp4", "remuxToMp4", false);

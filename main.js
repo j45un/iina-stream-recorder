@@ -17,6 +17,8 @@ const WATCHDOG_INTERVAL = 5000; // ms
 const FIRST_DATA_TIMEOUT = 12; // seconds before we call it a failure
 const STALL_SECONDS = 45; // no growth while playing => restart segment
 const PAUSE_STOP_DELAY = 3000; // grace period before auto-stopping on pause
+const CACHE_HEAD_MIN_AHEAD = 0.5; // 缓存至少领先播放位置这么多秒才值得倒出来
+const CACHE_HEAD_MARGIN = 5; // dump-cache 的 end 超出缓存末尾的余量（mpv 不会等新数据）
 
 const state = {
   active: false,
@@ -25,6 +27,7 @@ const state = {
   path: null,
   dir: null,
   segments: [],
+  headPath: null, // dump-cache 倒出的缓存段（进度条位置 → 缓存末尾），转封装时拼在续录前面
   sessionStartedAt: 0,
   segmentStartedAt: 0,
   lastSize: 0,
@@ -857,6 +860,7 @@ function stopTicker() {
 //      写反了消息永远收不到。
 const PANEL_PREF_KEYS = [
   "remuxToMp4",
+  "includeCache",
   "rotateMode",
   "stopOnPause",
   "showIndicator",
@@ -870,6 +874,7 @@ function sidebarSupported() {
 function panelPrefs() {
   return {
     remuxToMp4: !!pref("remuxToMp4", false),
+    includeCache: pref("includeCache", true) !== false,
     rotateMode: String(pref("rotateMode", "follow") || "follow"),
     stopOnPause: pref("stopOnPause", true) !== false,
     showIndicator: pref("showIndicator", true) !== false,
@@ -1049,6 +1054,84 @@ function setRecordPath(p) {
   return true;
 }
 
+// demuxer 缓存末尾的时间戳。mpv 的 demuxer-cache-state 是 JSON 字符串：顶层
+// cache-end 只算到最慢的那条流，ts-per-stream 里各流的 cache-end 可能更大，取最大。
+function cacheEndFromState() {
+  try {
+    const raw = mpv.getString("demuxer-cache-state");
+    if (!raw) return 0;
+    const cs = JSON.parse(raw);
+    let best = Number(cs && cs["cache-end"]);
+    if (!isFinite(best)) best = 0;
+    const streams = (cs && cs["ts-per-stream"]) || [];
+    for (let i = 0; i < streams.length; i++) {
+      const v = Number(streams[i] && streams[i]["cache-end"]);
+      if (isFinite(v) && v > best) best = v;
+    }
+    return best > 0 ? best : 0;
+  } catch (e) {
+    return 0;
+  }
+}
+
+// 缓存段的文件名：和主文件同目录、同扩展名（扩展名决定 recorder 用哪个封装器，
+// 两段要能被 ffmpeg 的 concat demuxer 直接拼起来，容器必须一致）。
+function headPathFor(path) {
+  const slash = path.lastIndexOf("/");
+  const dir = slash >= 0 ? path.slice(0, slash) : ".";
+  const m = /\.([^.\/]+)$/.exec(path);
+  return dir + "/.live-recorder-head." + (m ? m[1] : "ts");
+}
+
+// 把 demuxer 缓存里「进度条位置 → 缓存末尾」这一段导出成文件（mpv 的 dump-cache 命令）。
+// 成功返回 head 路径；未开启 / 缓存里没有领先数据 / 命令失败一律返回 null，调用方退回
+// 「从新包开始录」。IINA 的 mpv.command 走 mpv_command，是同步的，返回时 dump 已写完。
+//
+// 必须在 setRecordPath 之后紧接着调用：此时 stream-record 已经开始写新到的包，dump 只取
+// 之前缓存里的包，两段正好首尾相接；中间不要有 await，否则边界会重复或漏包。
+async function dumpCacheHead(path) {
+  if (!pref("includeCache", true)) return null;
+  // 缓存段和续录段要靠转封装那一趟用 ffmpeg 拼起来，没开就没有地方拼
+  if (!pref("remuxToMp4", false)) return null;
+  if (!resolveFfmpeg()) return null;
+  if (typeof mpv.command !== "function") return null;
+
+  const head = headPathFor(path);
+
+  // 重新取时间和缓存范围，紧接着的 dump-cache 用的是最新值。这里不能有 await：
+  // 一旦让出线程，新到的包会一边进主文件、一边进缓存，边界就会重复。
+  let pos = NaN;
+  try {
+    pos = mpv.getNumber("time-pos");
+  } catch (e) {
+    pos = NaN;
+  }
+  if (!isFinite(pos) || pos < 0) return null;
+
+  const cacheEnd = cacheEndFromState();
+  if (!(cacheEnd > pos + CACHE_HEAD_MIN_AHEAD)) return null;
+
+  try {
+    mpv.command("dump-cache", [
+      pos.toFixed(3),
+      (cacheEnd + CACHE_HEAD_MARGIN).toFixed(3),
+      head,
+    ]);
+  } catch (e) {
+    log.warn("dump-cache failed: " + e);
+    return null;
+  }
+
+  const size = file.exists(head) ? await getFileSize(head) : -1;
+  if (size <= 0) {
+    if (file.exists(head)) await removeFile(head);
+    log.warn("dump-cache produced no data, falling back to live edge");
+    return null;
+  }
+  log.log("cached head dumped: " + head + " (" + formatBytes(size) + ")");
+  return head;
+}
+
 async function startRecording(reason) {
   if (state.active || state.starting) return;
   if (state.stopping) {
@@ -1056,6 +1139,7 @@ async function startRecording(reason) {
     return;
   }
   state.starting = true;
+  state.headPath = null;
   try {
     if (core.status.idle) {
       osd(t("o.nothingPlaying"));
@@ -1070,6 +1154,10 @@ async function startRecording(reason) {
     state.dir = dir;
 
     const path = uniquePath(dir, buildFilename(pickExtension()));
+    // 上一次异常退出可能留下同名的缓存段临时文件，先清掉，免得 dump-cache 失败时
+    // 把旧文件当成这次的缓存段
+    const staleHead = headPathFor(path);
+    if (file.exists(staleHead)) await removeFile(staleHead);
     if (!setRecordPath(path)) {
       osd(t("o.startFailed"));
       return;
@@ -1079,6 +1167,9 @@ async function startRecording(reason) {
     if (applied && applied !== path) {
       log.warn("mpv reports a different record path: " + applied);
     }
+
+    // 紧接着把缓存里「进度条位置 → 缓存末尾」这一段倒出来（失败自动退回从新包开始录）
+    state.headPath = await dumpCacheHead(path);
 
     state.active = true;
     state.stopping = false;
@@ -1204,6 +1295,9 @@ async function stopRecording(reason, silent) {
   // 趁播放器还停在这个文件上抓一次旋转角。后面要等文件落盘、甚至要等换台，
   // 那时 `video-params/rotate` 未必还属于这段录像。
   state.rotation = displayRotation();
+  // 开始录制时倒出的缓存段先收下来：下面会把 state 清空，而且落盘还要等
+  let headPath = state.headPath;
+  state.headPath = null;
 
   stopWatchdog();
   stopTicker();
@@ -1241,14 +1335,41 @@ async function stopRecording(reason, silent) {
     }
   }
 
+  let headSize = -1;
+  if (headPath && file.exists(headPath)) headSize = await getFileSize(headPath);
+
+  // 主文件没写进任何数据（例如暂停时点了录制）但缓存段倒出来了：把它顶上来当主文件，
+  // 否则用户看到「没有录到数据」，缓存段却成了隐藏文件留在目录里。
+  if ((!largest || largestSize <= 0) && headSize > 0 && lastPath) {
+    try {
+      const r = await utils.exec("/bin/mv", ["-f", headPath, lastPath]);
+      if (r && r.status === 0) {
+        const moved = await getFileSize(lastPath);
+        if (moved > 0) {
+          largest = lastPath;
+          largestSize = moved;
+          total = moved;
+          headPath = null;
+        }
+      }
+    } catch (e) {
+      log.warn("failed to promote cached head: " + e);
+    }
+  }
+
   const elapsed = (Date.now() - state.sessionStartedAt) / 1000;
 
   if (!largest || largestSize <= 0) {
+    if (headPath && file.exists(headPath)) await removeFile(headPath);
     if (!silent) {
       osd(t("o.noData"));
       log.error("no data written for " + (lastPath || "(unknown)") + " reason=" + reason);
     }
   } else {
+    // 缓存段只和第一段首尾相接；中途续录换过段就丢弃，避免把不相干的两段硬拼
+    const useHead = headPath && headSize > 0 && largest === segments[0] ? headPath : null;
+    if (headPath && !useHead) await removeFile(headPath);
+
     if (!silent) {
       const parts = segments.length > 1 ? "（" + segments.length + " 段）" : "";
       osd(
@@ -1263,7 +1384,14 @@ async function stopRecording(reason, silent) {
     }
     // remux 成功后原文件已经被删掉，所以要用它返回的路径——否则 reveal 的是一个
     // 不存在的文件，Finder 只会把目录窗口提到前面，不选中任何东西。
-    if (pref("remuxToMp4", false)) largest = (await remux(largest)) || largest;
+    if (pref("remuxToMp4", false)) {
+      largest = (await remux(largest, useHead)) || largest;
+      if (useHead && file.exists(useHead)) await removeFile(useHead);
+    } else if (useHead) {
+      // 没开转封装就没地方拼两段，只保留续录的主文件
+      await removeFile(useHead);
+      log.warn("cached head dropped: remuxToMp4 is off");
+    }
     state.lastFile = largest;
     if (pref("revealInFinder", true)) revealPath(largest);
   }
@@ -1457,31 +1585,25 @@ async function probeFirstKeyframe(probe, src) {
 
 const MAX_TRIM_SECONDS = 12; // don't throw away more than a GOP or two
 
-// 屏幕上实际看到的旋转角（顺时针），把「容器声明的旋转」和「用户在 IINA 里转的角度」加起来。
+// 屏幕上实际看到的旋转角（顺时针）。
 //
-// 两处来源都是顺时针：`video-params/rotate` 是 demux_lavf.c 把容器 display matrix 的
-// 逆时针角度取反后得到的，`video-rotate` 是 IINA 旋转菜单设的。mpv 在
-// f_decoder_wrapper.c 里就是 `(codec->rotate + video_rotate) % 360`，照抄即可。
+// 只读 `video-params/rotate`。mpv 在 f_decoder_wrapper.c 里已经把容器声明的角度
+// 和用户的 `video-rotate` 合成到帧参数里（`m.rotate = (m.rotate + video_rotate) % 360`），
+// 而 `video-params` 暴露的正是滤镜链输入帧的参数（f_output_chain.c 的 input_params），
+// 所以拿到的就是最终显示角度。**不能再加一次 `video-rotate`**——那样用户转过的角度会被
+// 算两遍：转 90° 存成 180°，转 180° 变成 0°。
 //
-// `video-rotate = -1` 是 mpv 的「不旋转」开关，此时它把 rotate 整个清零，所以整体按 0 算。
-// 只处理 90 的整数倍：mpv 的 video-rotate 本身也只接受 90 的倍数。
+// `video-rotate = -1`（mpv 的「不旋转」）时 mpv 直接把 rotate 清零，这里自然也是 0。
+// 只处理 90 的整数倍：插件写矩阵/转像素只支持 90° 步进。
 function displayRotation() {
-  let fromContainer = 0;
-  let fromUser = 0;
+  let net = 0;
   try {
-    // IINA 的 mpv 桥只有 getNumber / getString / getFlag / getNative，没有 get()
-    fromContainer = mpv.getNumber("video-params/rotate") || 0;
+    net = mpv.getNumber("video-params/rotate") || 0;
   } catch (e) {
     /* 流没有这个属性时按 0 */
   }
-  try {
-    fromUser = mpv.getNumber("video-rotate");
-  } catch (e) {
-    fromUser = 0;
-  }
-  if (!isFinite(fromUser) || fromUser < 0) return 0;
-  const net = (((fromContainer + fromUser) % 360) + 360) % 360;
-  return net % 90 === 0 ? net : 0;
+  const deg = ((Math.round(net) % 360) + 360) % 360;
+  return deg % 90 === 0 ? deg : 0;
 }
 
 // ffmpeg 的 transpose 滤镜：1 = 顺时针 90，2 = 逆时针 90。180 用两次翻转避免再采样。
@@ -1492,11 +1614,57 @@ function transposeFilter(deg) {
   return "";
 }
 
+// ffmpeg concat demuxer 的列表文件用单引号包路径，路径里的 ' 要写成 '\''
+function concatQuote(p) {
+  return String(p).replace(/'/g, "'\\''");
+}
+
+async function probeMediaDuration(probe, src) {
+  const out = await probeStdout(probe, [
+    "-hide_banner",
+    "-v",
+    "error",
+    "-show_entries",
+    "format=duration",
+    "-of",
+    "default=nw=1:nk=1",
+    src,
+  ]);
+  const v = parseFloat(out.split("\n")[0] || "");
+  return isFinite(v) && v > 0 ? v : NaN;
+}
+
+async function probeFirstVideoPts(probe, src) {
+  const out = await probeStdout(probe, [
+    "-hide_banner",
+    "-v",
+    "error",
+    "-select_streams",
+    "v:0",
+    "-show_entries",
+    "packet=pts_time",
+    "-of",
+    "csv=p=0",
+    "-read_intervals",
+    "%+#3",
+    src,
+  ]);
+  const lines = out.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const t = parseFloat(String(lines[i]).split(",")[0]);
+    if (isFinite(t)) return t;
+  }
+  return NaN;
+}
+
 // Returns the path that actually holds the recording when this is done: the MP4 on
 // success, the untouched source on every early return or failure. The caller reveals
 // that path in Finder — revealing `src` after a successful remux would point at a file
 // that no longer exists, and Finder just opens the folder without selecting anything.
-async function remux(src) {
+//
+// `head`（可选）是开始录制时用 dump-cache 倒出的缓存段（进度条位置 → 缓存末尾）。
+// 它会和续录的主文件 src 用 concat demuxer 拼在一起，再走同样的 MPEG-TS 重建流程。
+async function remux(src, head) {
   if (/\.mp4$/i.test(src)) return src;
   const ff = resolveFfmpeg();
   if (!ff) {
@@ -1507,8 +1675,31 @@ async function remux(src) {
   if (file.exists(out)) return out;
 
   const probe = resolveFfprobe(ff);
-  const codec = probe ? await probeVideoCodec(probe, src) : "";
-  const keyframe = probe ? await probeFirstKeyframe(probe, src) : -1;
+  const slash = src.lastIndexOf("/");
+  const dir = slash >= 0 ? src.slice(0, slash) : ".";
+  const tmp = dir + "/.live-recorder-remux.ts";
+  const listPath = dir + "/.live-recorder-concat.txt";
+
+  // 两段的时间轴各自从 0 开始，直接拼会在接缝处停顿/音画不同步：续录段的第一个
+  // 视频包可能比它的时间轴零点晚一点（先读到的是音频包）。用
+  // 「缓存段时长 - 续录段首个视频包 pts」当续录段的起始偏移，写进 concat 列表。
+  let useHead = false;
+  let offset = NaN;
+  if (head) {
+    const hs = file.exists(head) ? await getFileSize(head) : -1;
+    if (hs > 0) {
+      const headDur = probe ? await probeMediaDuration(probe, head) : NaN;
+      const srcFirst = probe ? await probeFirstVideoPts(probe, src) : NaN;
+      if (isFinite(headDur) && headDur > 0) {
+        offset = headDur - (isFinite(srcFirst) && srcFirst >= 0 ? srcFirst : 0);
+        if (!(offset > 0)) offset = headDur;
+        useHead = true;
+      }
+    }
+  }
+
+  const codec = probe ? await probeVideoCodec(probe, useHead ? head : src) : "";
+  const keyframe = probe && !useHead ? await probeFirstKeyframe(probe, src) : -1;
   // 停止录制那一刻抓到的角度（见 stopRecording）——那时播放器还在这个文件上
   const rot = state.rotation || 0;
 
@@ -1516,25 +1707,39 @@ async function remux(src) {
     codec === "h264" ? "h264_mp4toannexb" : codec === "hevc" ? "hevc_mp4toannexb" : "";
   const trim = keyframe > 0.05 && keyframe <= MAX_TRIM_SECONDS;
 
-  const slash = src.lastIndexOf("/");
-  const dir = slash >= 0 ? src.slice(0, slash) : ".";
-  const tmp = dir + "/.live-recorder-remux.ts";
-
   osd(t("o.remuxing"));
   try {
+    if (useHead) {
+      const list =
+        "file '" +
+        concatQuote(head) +
+        "'\nduration " +
+        offset.toFixed(6) +
+        "\nfile '" +
+        concatQuote(src) +
+        "'\n";
+      file.write(listPath, list);
+    }
+
     // Pass 1 — MPEG-TS. mpv's recorder writes a bogus `avcC`: a placeholder SPS that
     // claims H.264 Level 1.0 while the stream is really 720x1280 Level 3.1. ffmpeg and
     // mpv ignore that and decode from the in-band SPS, but AVFoundation trusts `avcC`
     // and refuses the file outright — no Finder thumbnail, no Quick Look. Going through
     // MPEG-TS forces ffmpeg to rebuild the parameter sets from the actual bitstream.
     const pass1 = ["-hide_banner", "-loglevel", "error", "-y"];
-    if (trim) pass1.push("-ss", keyframe.toFixed(3));
-    pass1.push("-i", src);
+    if (useHead) {
+      // 缓存段从关键帧开始，不需要也不应该再按关键帧裁剪
+      pass1.push("-f", "concat", "-safe", "0", "-i", listPath);
+    } else {
+      if (trim) pass1.push("-ss", keyframe.toFixed(3));
+      pass1.push("-i", src);
+    }
     pass1.push("-map", "0:v:0", "-map", "0:a:0?", "-dn", "-sn", "-c", "copy");
     if (bsf) pass1.push("-bsf:v", bsf);
     pass1.push("-f", "mpegts", tmp);
 
     const r1 = await utils.exec(ff, pass1);
+    if (useHead) await removeFile(listPath);
     if (r1.status !== 0) {
       osd(t("o.remuxFailed"));
       log.error("ffmpeg pass1 failed: " + (r1.stderr || r1.status));
@@ -1606,6 +1811,7 @@ async function remux(src) {
     return out;
   } catch (e) {
     await removeFile(tmp);
+    await removeFile(listPath);
     await removeFile(out);
     osd(t("o.remuxFailed"));
     log.error("ffmpeg exec error: " + e);

@@ -294,6 +294,10 @@
         <span data-i18n="pref.remux">结束后转封装为 MP4</span>
       </label>
       <label class="check">
+        <input type="checkbox" id="cache" />
+        <span data-i18n="pref.cache">从播放位置起录（含缓存）</span>
+      </label>
+      <label class="check">
         <input type="checkbox" id="pause" />
         <span data-i18n="pref.pause">暂停时停止录制</span>
       </label>
@@ -344,6 +348,7 @@
             "dir.choose": "选择…",
             "dir.open": "打开所在文件夹",
             "pref.remux": "结束后转封装为 MP4",
+            "pref.cache": "从播放位置起录（含缓存）",
             "pref.pause": "暂停时停止录制",
             "pref.indicator": "录制时显示悬浮标识",
             "pref.reveal": "结束后在 Finder 中显示",
@@ -374,6 +379,7 @@
             "dir.choose": "Choose…",
             "dir.open": "Open folder",
             "pref.remux": "Remux to MP4 when finished",
+            "pref.cache": "Start from playback position (include buffer)",
             "pref.pause": "Stop when playback pauses",
             "pref.indicator": "Show the floating badge",
             "pref.reveal": "Reveal the file in Finder",
@@ -485,6 +491,7 @@
           el("dir").title = s.dir;
 
           el("remux").checked = !!s.prefs.remuxToMp4;
+          el("cache").checked = !!s.prefs.includeCache;
           el("pause").checked = !!s.prefs.stopOnPause;
           el("indicator").checked = !!s.prefs.showIndicator;
           el("reveal").checked = !!s.prefs.revealInFinder;
@@ -521,6 +528,7 @@
           });
         }
         bindPref("remux", "remuxToMp4");
+        bindPref("cache", "includeCache");
         bindPref("pause", "stopOnPause");
         bindPref("indicator", "showIndicator");
         bindPref("reveal", "revealInFinder");
@@ -557,6 +565,7 @@
             minutes: 0,
             prefs: {
               remuxToMp4: true,
+              includeCache: true,
               rotateMode: "follow",
               stopOnPause: true,
               showIndicator: true,

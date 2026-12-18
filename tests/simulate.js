@@ -65,11 +65,20 @@ const ffmpegCalls = [];
 let ffmpegFail = false;
 // 模拟本机没装 ffmpeg
 let ffmpegAvailable = true;
-// 旋转：容器自带的角度（video-params/rotate）与用户在 IINA 里转的角度（video-rotate）
+// 旋转：容器自带的角度（video-params/rotate 的容器部分）与用户在 IINA 里转的角度（video-rotate）。
+// 真实的 mpv 会把两者相加后写进帧参数，`video-params/rotate` 读到的就是这个合成值，
+// 所以 mock 也按同样口径返回（见 getNumber）。
 let rotateContainer = 0;
 let rotateUser = 0;
 const ffprobeCalls = [];
 let ffprobeCodec = "h264";
+// 含缓存起录：模拟 mpv 的播放位置与 demuxer 缓存末尾（cacheEnd > timePos 才会触发
+// dump-cache）。dumpCacheOk=false 时 dump-cache 只留下 0 字节文件，验证回退路径。
+let timePos = 0;
+let cacheEnd = 0;
+let dumpCacheOk = true;
+const dumpCalls = [];
+const writtenText = new Map();
 
 // 菜单：多开崩溃回归用
 const menuMutations = [];
@@ -105,11 +114,21 @@ const iina = {
       if (k === "stream-record") return recordPath;
       if (k === "file-format") return fileFormat;
       if (k === "media-title") return "测试频道 4K";
+      if (k === "demuxer-cache-state") {
+        if (!(cacheEnd > 0)) return "";
+        return JSON.stringify({ "cache-end": cacheEnd, "ts-per-stream": [] });
+      }
       return "";
     },
     getNumber: (k) => {
-      if (k === "video-params/rotate") return rotateContainer;
+      // mpv 的 video-params/rotate 已经是 (容器角度 + video-rotate) % 360；
+      // video-rotate = -1（「不旋转」）时 mpv 把角度清零
+      if (k === "video-params/rotate") {
+        if (rotateUser < 0) return 0;
+        return (((rotateContainer + rotateUser) % 360) + 360) % 360;
+      }
       if (k === "video-rotate") return rotateUser;
+      if (k === "time-pos") return timePos;
       return 0;
     },
     getFlag: (k) => {
@@ -123,7 +142,14 @@ const iina = {
       }
       calls.push(["mpv.set", k, v]);
     },
-    command: () => {},
+    command: (name, args) => {
+      calls.push(["mpv.command", name].concat(args || []));
+      if (name === "dump-cache") {
+        dumpCalls.push((args || []).slice());
+        const head = args && args[2];
+        if (head) files.set(head, dumpCacheOk ? 1024 * 1024 : 0);
+      }
+    },
   },
   menu: {
     item: (title, action, opts) => {
@@ -200,6 +226,16 @@ const iina = {
         files.delete(args[args.length - 1]);
         return { status: 0, stdout: "", stderr: "" };
       }
+      if (bin === "/bin/mv") {
+        const src = args[args.length - 2];
+        const dst = args[args.length - 1];
+        if (files.has(src)) {
+          files.set(dst, files.get(src));
+          files.delete(src);
+          return { status: 0, stdout: "", stderr: "" };
+        }
+        return { status: 1, stdout: "", stderr: "No such file" };
+      }
       if (bin === "ffprobe") {
         ffprobeCalls.push(args.join(" "));
         const joined = args.join(" ");
@@ -213,6 +249,14 @@ const iina = {
             stdout: "0.000000,___\n0.033000,___\n1.161000,K__\n1.194000,___\n",
             stderr: "",
           };
+        }
+        if (joined.indexOf("format=duration") >= 0) {
+          // 缓存段（dump-cache 产物）的时长
+          return { status: 0, stdout: "7.685167\n", stderr: "" };
+        }
+        if (joined.indexOf("packet=pts_time") >= 0) {
+          // 续录段首个视频包的 pts（比时间轴零点晚一点，先读到的是音频包）
+          return { status: 0, stdout: "0.231567\n0.298233\n0.364900\n", stderr: "" };
         }
         return { status: 0, stdout: "", stderr: "" };
       }
@@ -239,6 +283,7 @@ const iina = {
     exists: (p) => files.has(p) || dirs.has(p) || p === DISK_PLIST,
     write: (p, c) => {
       calls.push(["file.write", p]);
+      writtenText.set(p, String(c));
       files.set(p, String(c).length);
     },
     read: (p) => {
@@ -777,6 +822,145 @@ function sleep(ms) {
   );
   assert(files.has(mp4Reveal), "reveal 的路径在磁盘上确实存在");
 
+  // ---- 含缓存起录：dump-cache 倒缓存段 + stream-record 续录，转封装时拼接 ----
+  // 点击开始时缓存里已经有领先播放位置的数据：先 dump-cache 把 [进度条位置, 缓存末尾]
+  // 倒出来，主文件继续录新到的包；停止后用 ffmpeg concat demuxer 拼接（按
+  // 「缓存段时长 - 续录段首个视频包 pts」校正偏移，避免接缝停顿）。
+  prefs.revealInFinder = false;
+  prefs.remuxToMp4 = true;
+  prefs.includeCache = true;
+  fileFormat = "flv";
+  timePos = 12.5;
+  cacheEnd = 19.5;
+  dumpCacheOk = true;
+  iina.core.status.url = "https://live.example.com/room/cache-1.flv";
+  const dumpBefore = dumpCalls.length;
+  const ffBefore = ffmpegCalls.length;
+  toggle.action();
+  await sleep(300);
+  const cacheMain = recordPath;
+  assert(/\.flv$/.test(cacheMain), "含缓存起录主文件仍按流格式录成 .flv：" + cacheMain);
+  assert(dumpCalls.length === dumpBefore + 1, "开始录制时调用了 dump-cache");
+  const dc = dumpCalls[dumpCalls.length - 1];
+  assert(
+    dc[0] === "12.500" && dc[1] === "24.500",
+    "dump 范围是 [播放位置, 缓存末尾+5s]：" + JSON.stringify(dc.slice(0, 2))
+  );
+  const cacheDir = cacheMain.slice(0, cacheMain.lastIndexOf("/"));
+  const headFile = cacheDir + "/.live-recorder-head.flv";
+  assert(dc[2] === headFile, "缓存段写到主文件同目录的隐藏文件：" + dc[2]);
+  assert(files.has(headFile) && files.get(headFile) > 0, "缓存段文件已生成");
+
+  files.set(cacheMain, 6 * 1024 * 1024);
+  toggle.action();
+  await sleep(1500);
+
+  const cacheP1 = ffmpegCalls[ffBefore] || [];
+  const cacheP2 = ffmpegCalls[ffBefore + 1] || [];
+  const listFile = cacheDir + "/.live-recorder-concat.txt";
+  const listText = writtenText.get(listFile) || "";
+  assert(
+    listText.indexOf("file '" + headFile + "'") >= 0 &&
+      listText.indexOf("file '" + cacheMain + "'") >= 0,
+    "concat 列表按顺序列出缓存段和续录段：" + JSON.stringify(listText)
+  );
+  assert(
+    listText.indexOf("duration 7.453600") >= 0,
+    "续录段起始偏移 = 缓存段时长 - 续录首帧 pts（7.685167 - 0.231567）：" + JSON.stringify(listText)
+  );
+  assert(
+    cacheP1.indexOf("concat") >= 0 &&
+      cacheP1.indexOf("-i") >= 0 &&
+      cacheP1[cacheP1.indexOf("-i") + 1] === listFile,
+    "第一趟用 concat demuxer 读两段：" + JSON.stringify(cacheP1)
+  );
+  assert(cacheP1.indexOf("-ss") < 0, "有缓存段时不再按关键帧裁剪（缓存段本身从关键帧开始）");
+  assert(
+    cacheP1.indexOf("mpegts") >= 0 && cacheP1.indexOf("h264_mp4toannexb") >= 0,
+    "拼接后仍走 MPEG-TS 重建参数集"
+  );
+  assert(cacheP2[cacheP2.length - 1].endsWith(".mp4"), "第二趟输出 MP4");
+  const cacheMp4 = cacheMain.replace(/\.[^.\/]+$/, "") + ".mp4";
+  assert(files.has(cacheMp4), "含缓存段拼接后得到 MP4：" + cacheMp4);
+  assert(!files.has(headFile), "成功后缓存段临时文件已清理");
+  assert(!files.has(listFile), "成功后 concat 列表已清理");
+  assert(!files.has(cacheMain), "成功后续录原文件已删除");
+
+  // dump-cache 失败（只留下 0 字节文件）：回退到从新包开始录，不留隐藏垃圾
+  dumpCacheOk = false;
+  timePos = 5;
+  cacheEnd = 9;
+  fileFormat = "flv";
+  iina.core.status.url = "https://live.example.com/room/cache-2.flv";
+  const dumpBefore2 = dumpCalls.length;
+  const ffBefore2 = ffmpegCalls.length;
+  toggle.action();
+  await sleep(300);
+  const cacheFailMain = recordPath;
+  assert(dumpCalls.length === dumpBefore2 + 1, "失败场景也先尝试了 dump-cache");
+  files.set(cacheFailMain, 5 * 1024 * 1024);
+  toggle.action();
+  await sleep(1500);
+  const failP1 = ffmpegCalls[ffBefore2] || [];
+  assert(
+    failP1.indexOf("concat") < 0 && failP1.indexOf(cacheFailMain) >= 0,
+    "dump 失败时退回单文件转封装：" + JSON.stringify(failP1)
+  );
+  assert(!files.has(cacheDir + "/.live-recorder-head.flv"), "0 字节缓存段文件已删掉");
+
+  // 关掉「含缓存起录」：即使缓存有领先数据也不调用 dump-cache
+  prefs.includeCache = false;
+  timePos = 5;
+  cacheEnd = 10;
+  dumpCacheOk = true;
+  fileFormat = "flv";
+  iina.core.status.url = "https://live.example.com/room/cache-3.flv";
+  const dumpBefore3 = dumpCalls.length;
+  toggle.action();
+  await sleep(300);
+  const cacheOffMain = recordPath;
+  files.set(cacheOffMain, 5 * 1024 * 1024);
+  toggle.action();
+  await sleep(1500);
+  assert(dumpCalls.length === dumpBefore3, "关闭开关后不调用 dump-cache");
+
+  // 没开转封装：没有地方拼缓存段，不尝试 dump-cache
+  prefs.includeCache = true;
+  prefs.remuxToMp4 = false;
+  iina.core.status.url = "https://live.example.com/room/cache-4.flv";
+  const dumpBefore4 = dumpCalls.length;
+  toggle.action();
+  await sleep(300);
+  const cacheNoRemuxMain = recordPath;
+  files.set(cacheNoRemuxMain, 5 * 1024 * 1024);
+  toggle.action();
+  await sleep(1500);
+  assert(dumpCalls.length === dumpBefore4, "未开转封装时不尝试 dump-cache");
+  assert(files.has(cacheNoRemuxMain), "未开转封装时主文件保留");
+
+  // 主文件没数据、只有缓存段（例如暂停时点了录制）：缓存段顶上来当主文件
+  prefs.includeCache = true;
+  prefs.remuxToMp4 = true;
+  timePos = 3;
+  cacheEnd = 8;
+  dumpCacheOk = true;
+  iina.core.status.url = "https://live.example.com/room/cache-5.flv";
+  toggle.action();
+  await sleep(300);
+  const cacheHeadOnly = recordPath;
+  // 不往主文件里写数据，模拟 stream-record 没录到新包
+  toggle.action();
+  await sleep(1500);
+  const headOnlyMp4 = cacheHeadOnly.replace(/\.[^.\/]+$/, "") + ".mp4";
+  assert(files.has(headOnlyMp4), "只有缓存段时也能产出 MP4：" + headOnlyMp4);
+  assert(!files.has(cacheHeadOnly), "缓存段顶替主文件后被转封装并删除");
+
+  // 收尾：恢复开关，别影响后面的用例
+  timePos = 0;
+  cacheEnd = 0;
+  dumpCacheOk = true;
+  prefs.includeCache = true;
+
   // ---- 本机没装 ffmpeg：菜单给出安装入口，状态能被设置页读到 ----
   // 设置页的 window.iina 只有 preferences（没有 utils），判断不了文件在不在，所以由主
   // 文件探测后写 ffmpegDetected；菜单在「开了转封装 + 找不到 ffmpeg」时把安装说明
@@ -810,9 +994,9 @@ function sleep(ms) {
   );
 
   // ---- 旋转：跟随 IINA 的角度 ----
-  // IINA 的旋转菜单设 video-rotate（顺时针），容器自带的旋转在 video-params/rotate，
-  // mpv 在 f_decoder_wrapper.c 里把两者相加。ffmpeg 的 -display_rotation 按逆时针计，
-  // 所以要取补角：顺时针 90° 写成 270。
+  // IINA 的旋转菜单设 video-rotate（顺时针）；mpv 在 f_decoder_wrapper.c 里把容器角度
+  // 与 video-rotate 相加写进帧参数，`video-params/rotate` 读到的已经是合成值。
+  // ffmpeg 的 -display_rotation 按逆时针计，所以要取补角：顺时针 90° 写成 270。
   rotateUser = 90;
   prefs.rotateMode = "follow";
   fileFormat = "flv";
@@ -833,6 +1017,36 @@ function sleep(ms) {
   );
   assert(rotAt < rotArgs.indexOf("-i"), "-display_rotation 是输入选项，必须排在 -i 之前");
   assert(rotArgs[rotArgs.indexOf("-c") + 1] === "copy", "写矩阵这条路不重编码");
+
+  // 回归：video-rotate 不能被算两遍。video-params/rotate 已含用户旋转，
+  // 再加一次 video-rotate 的话 180° 会变成 0°（成品不转）、270° 会变成 180°。
+  for (const [user, container, expected] of [
+    [180, 0, "180"],
+    [270, 0, "90"],
+    [90, 90, "180"],
+  ]) {
+    rotateUser = user;
+    rotateContainer = container;
+    prefs.rotateMode = "follow";
+    iina.core.status.url =
+      "https://live.example.com/room/rot-" + user + "-" + container + ".flv";
+    toggle.action();
+    await sleep(300);
+    const p = recordPath;
+    files.set(p, 6 * 1024 * 1024);
+    toggle.action();
+    await sleep(1500);
+    const args = ffmpegCalls[ffmpegCalls.length - 1];
+    const at = args.indexOf("-display_rotation");
+    assert(at >= 0, `用户 ${user}° + 容器 ${container}° 应写出 -display_rotation`);
+    assert(
+      args[at + 1] === expected,
+      `用户 ${user}° + 容器 ${container}° → 显示 ${(user + container) % 360}°，` +
+        `应写 ${expected}（实际 ${args[at + 1]}）`
+    );
+  }
+  rotateContainer = 0;
+  rotateUser = 90;
 
   // bake：把像素真的转过来
   prefs.rotateMode = "bake";

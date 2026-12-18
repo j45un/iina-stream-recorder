@@ -17,12 +17,12 @@ packaging/         打包与校验脚本
 scripts/           dev 挂载、修复历史 MP4 的运维脚本
 ```
 
-运行时文件（`main.js` / `overlay.html` / `preferences.html`）必须待在仓库根：IINA 的源码安装兜底路径会把仓库根直接当插件目录按 `entry` 找文件。`make dev` 另外在 `build/dev/` 里拼一份带 `.dev` 后缀 identifier 的清单 + 三个软链，让开发版能和正式安装的版本共存。
+运行时文件（`main.js` / `overlay.html` / `preferences.html`）必须待在仓库根：IINA 的源码安装兜底路径会把仓库根直接当插件目录按 `entry` 找文件。`make dev` 另外在 `build/dev/` 里拼一份带 `.dev` 后缀 identifier 的清单 + 从仓库根同步的运行时文件，让开发版能和正式安装的版本共存。注意三个 HTML 页面在 `build/dev/` 里必须是实体副本而不是软链：WKWebView 的 `allowingReadAccessTo: plugin.root` 不放行指向插件目录之外的软链，软链会让设置页报「无法加载此页面」、悬浮层和侧边栏加载不出来。
 
 ## 开发循环
 
 ```bash
-make dev      # 生成 dev 清单 + 软链到 IINA 插件目录
+make dev      # 生成 dev 清单 + 同步运行时文件到 build/dev，并挂进 IINA 插件目录
 make test     # 语法检查 + 自测
 make undev    # 撤掉软链
 ```

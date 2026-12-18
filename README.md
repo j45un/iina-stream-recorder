@@ -28,6 +28,7 @@ macOS · IINA 1.4+ · MIT · 无依赖、无构建步骤、不联网
 | 状态查询 | 菜单「录制状态」显示已录时长、当前文件大小、文件名 |
 | 可选转封装 | 结束后调 ffmpeg `-c copy` 转 MP4（经 MPEG-TS 重建参数集，保证 macOS 能预览），成功后直接删除原文件 |
 | 跟随旋转 | 在 IINA 里转过的画面，转封装时补进 MP4：默认写 display matrix（零重编码），也可选重编码把像素真的转过来 |
+| 含缓存起录 | 点开始时先把进度条位置到缓存末尾这一段用 `dump-cache` 导出来，再续录实时数据，结束时拼在一起（需开启转封装且有 ffmpeg；失败自动退回从新包开始录） |
 | 自动录制 | 打开网络地址时自动开录（默认关） |
 | 多语言 | 菜单、OSD、设置页、录制面板支持简体中文 / English，默认跟随系统，可在设置页切换 |
 
@@ -50,7 +51,7 @@ IINA 优先下载 latest release 里的 `*.iinaplgz`；拿不到时（比如 `ap
 ### 从源码装（开发）
 
 ```bash
-make dev      # 生成 dev 清单 + 软链进 IINA 插件目录，改代码重启 IINA 即生效
+make dev      # 生成 dev 清单 + 同步运行时文件进 build/dev 并挂进 IINA，改 main.js 重启 IINA 即生效
 make undev    # 撤掉软链
 ```
 
@@ -157,7 +158,7 @@ ffmpeg -i tmp.ts -map 0:v:0 -map 0:a:0? -dn -sn -c copy \
 
 全程 `-c copy`，不重新编码，画质无损，只是多读写一遍。插件已经这么做了。
 
-顺带修掉第二个问题：录制是从当前播放位置开始的，通常落在 GOP 中间，**开头那几帧 P 帧没有参考帧，解出来是花屏**——而缩略图取的正是开头。所以插件会先用 ffprobe 找到首个关键帧，从那里开始封装（超过 12 秒就不裁，避免丢太多内容）。
+顺带修掉第二个问题：录制是从当前读取位置开始的，通常落在 GOP 中间，**开头那几帧 P 帧没有参考帧，解出来是花屏**——而缩略图取的正是开头。所以插件会先用 ffprobe 找到首个关键帧，从那里开始封装（超过 12 秒就不裁，避免丢太多内容）。
 
 **已有的坏文件不用重录**，直接原地修：
 
@@ -202,7 +203,25 @@ ffmpeg -i tmp.ts -map 0:v:0 -map 0:a:0? -dn -sn -c copy \
 
 ## 为什么用 `stream-record` 而不是 ffmpeg
 
-播放器已经把流拉下来了，鉴权 Cookie、解析后的 manifest、选中的码率都在 mpv 手里。再起一个 ffmpeg 去拉同一个地址，等于二次请求、可能 403、还会从直播边缘重新开始。`stream-record` 写的就是播放器正在读的那份数据，起点就是当前播放位置。
+播放器已经把流拉下来了，鉴权 Cookie、解析后的 manifest、选中的码率都在 mpv 手里。再起一个 ffmpeg 去拉同一个地址，等于二次请求、可能 403、还会从直播边缘重新开始。`stream-record` 写的就是播放器正在读的那份数据：设置路径后，mpv 在读到**下一个包**时才创建录制器，只把之后新读到的包写进文件，不会回放 demuxer 缓存里已有的数据。所以默认情况下录制起点是**点击那一刻的实时数据（读取位置）**，不是进度条上显示的播放位置——进度条比实时边缘落后一个缓存/预读的量（IINA 默认 `demuxer-max-bytes=150MiB`，缓冲可能相当可观）。
+
+## 含缓存起录：dump-cache 路线
+
+想让录到的内容从「你正在看的位置」（进度条时间）开始，而不是从实时边缘开始，靠 seek 是不行的（见下），插件走的是 mpv 的 `dump-cache`：
+
+1. 点击开始录制时，先正常打开 `stream-record` 写主文件（实时新到的包从这里开始录，一个不丢）。
+2. 紧接着调用 `mpv.command("dump-cache", [进度条位置, 缓存末尾 + 5s, head 文件])`，把 demuxer 缓存里 `[进度条位置, 缓存末尾]` 的包导出到主文件同目录的 `.live-recorder-head.<ext>`。mpv 会把起点对齐到之前最近的关键帧；`end` 超出缓存时 mpv 不会等新数据，直接倒完现有缓存就返回。
+3. 停止录制后，转封装的第一趟用 ffmpeg 的 concat demuxer 把 head 和主文件拼成一个输入，再走原来的 MPEG-TS 重建参数集 + MP4 输出。
+
+几个实测结论（用 IINA 自带的 libmpv 0.41 + 限速 HTTP 流验证）：
+
+- **接缝可以做到帧级连续**：head 的最后一个视频包后面紧跟主文件的第一个视频包，没有丢帧；主文件开头那几帧 P/B 帧单独解码会报 `non-existing PPS`，拼在 head 后面有了参考帧就能正常解出来。
+- **时间戳要手动校正**：两段文件各自从 0 开始计时，且主文件的首个视频包往往比它的时间轴零点晚一点（先读到的是音频包）。直接 concat 会在接缝处产生 0.2s 左右的停顿/音画不同步。插件用 ffprobe 取 `缓存段时长 - 续录段首个视频包 pts` 作为续录段在 concat 列表里的 `duration`（起始偏移），接缝处视频 PTS 完全连续。
+- **失败自动回退**：`includeCache` 关闭、没开「结束后转封装为 MP4」、找不到 ffmpeg、缓存里没有领先数据（`cache-end <= time-pos + 0.5`）、`dump-cache` 没写出数据（0 字节）——任一情况都退回原来的「从新包开始录」，不留隐藏文件。
+- **主文件没数据时 head 顶上**：例如暂停时点了录制，`stream-record` 写不出新包，就把 head 改名为正式文件再转封装。
+- **代价**：`dump-cache` 是 mpv 的实验特性，文档标注输出文件末尾可能轻微损坏、倒大缓存会卡住播放器——实测 56MB 缓存约 54ms，150MiB 上限下点击瞬间可能顿一下；缓存里领先的数据越多，成品开头多出的内容越多。需要开启「结束后转封装为 MP4」且有 ffmpeg（拼接在转封装那一趟完成）。
+
+为什么不用 seek 回进度条位置再录：mpv 的 seek 分两条路（`demux/demux.c`）——目标在缓存内走 `execute_cache_seek`，只挪播放游标、不会把缓存包重新喂给录制器，录出来的起点仍是实时边缘，还多了一次画面回跳；目标在缓存外才走 `execute_seek` 让 demuxer 真去重读，但直播流基本 `seekable=false` 直接失败。`mpv.command("seek", ...)` 返回成功也分辨不出走的是哪条路。
 
 实现上就是把 mpv 的 `stream-record` 属性设成一个文件路径：
 
@@ -223,7 +242,7 @@ mpv 源码 `demux/demux.c` 的 `update_opts()` 里对 `record_file` 做新旧值
 - **切台/换文件会先收尾**。插件监听 `file-loaded` 和 `end-file`，自动停止并保存上一段，不会把两个流写进同一个文件；推流自然结束（keep-open 暂停）由 `eof-reached` 兜底。
 - **App Store 版 IINA 受沙盒限制**，可能写不进 `~/Movies`；插件会自动回退到 `@data` 目录。要录到任意位置，用官网直装版。
 - **菜单项不就地改写**。多开时 IINA 会释放非活动窗口的菜单项，插件改为「整表重建」来规避（见下面第 4 个坑）。副作用是每次开始/停止录制会重建一次 Plugins 菜单，视觉上无感。
-- **画面旋转在转封装那一步补，且只在转 MP4 时生效**。`stream-record` 写的是 demuxer 出来的原始包，而 IINA 的旋转设的是 `video-rotate`——mpv 在渲染层把 `codec->rotate + video_rotate` 合成到帧上，只影响显示，不进码流。所以录下来是原始朝向（源文件自带旋转元数据的也一样，容器头不跟着走）。插件在转封装时按停止那一刻的角度补上，两种方式（设置页「成品画面旋转」）：
+- **画面旋转在转封装那一步补，且只在转 MP4 时生效**。`stream-record` 写的是 demuxer 出来的原始包，而 IINA 的旋转设的是 `video-rotate`——mpv 在渲染层把 `codec->rotate + video_rotate` 合成到帧上，只影响显示，不进码流。所以录下来是原始朝向（源文件自带旋转元数据的也一样，容器头不跟着走）。插件在转封装时按停止那一刻的角度补上（角度直接取 mpv 合成后的 `video-params/rotate`，不要再加 `video-rotate`——它已经包含在里面了），两种方式（设置页「成品画面旋转」）：
 
   | 方式 | 做法 | 代价 |
   |---|---|---|
@@ -374,7 +393,7 @@ build/                # 打包产物；build/dev 是 make dev 拼出的开发插
 
 **为什么运行时文件必须在仓库根**：IINA 从 GitHub 安装有两条路，先看 latest release 里有没有 `.iinaplgz`，没有（或者 `api.github.com` 被限流、请求失败）就退回下载 `archive/main.zip`，然后 `mv <解包目录>/*/* <插件目录>/` —— 也就是**把仓库根直接当成插件目录**，再按 `entry` 找 `main.js`。所以 `main.js` / `overlay.html` / `sidebar.html` / `preferences.html` 放在子目录里会让这条兜底路径永远失败，报错是「IINA 无法加载此插件，可能是格式错误」，和真正的包损坏长得一模一样。更新检查另外直接抓 `raw.githubusercontent.com/<ghRepo>/<branch>/Info.json`，所以清单也在根。
 
-`make dev` 不直接挂仓库根，而是在 `build/dev/` 里拼一个目录：一份 identifier 带 `.dev` 的 `Info.json`，加上指回仓库根的四个运行时文件软链。这样开发版能和正式安装的版本共存，改 `main.js` 重启 IINA 即生效，不用重新 link。
+`make dev` 不直接挂仓库根，而是在 `build/dev/` 里拼一个目录：一份 identifier 带 `.dev` 的 `Info.json`，加上从仓库根同步来的四个运行时文件。其中 `main.js` 是软链（IINA 自己用 FileManager 读它），三个 HTML 页面是**实体副本**——IINA 用 `WKWebView.loadFileURL(_:allowingReadAccessTo: plugin.root)` 加载设置页、悬浮层和侧边栏，WebKit 只放行插件目录内的真实路径，软链指回仓库根会被拒绝（症状：设置页显示「无法加载此页面」、录制时没有 REC 悬浮角标、侧边栏空白）。所以改 `main.js` 重启 IINA 即生效，改了 HTML 页面要重新 `make dev` 再重启。
 
 ## 发布
 
@@ -497,7 +516,7 @@ Intl.DateTimeFormat().resolvedOptions().locale   // → "zh-Hans-CN" / "en-US"
 
 ```bash
 make test     # node --check + 113 条逻辑自测
-make dev      # 软链进 IINA（生成 dev 清单）
+make dev      # 同步运行时文件进 build/dev 并挂进 IINA（生成 dev 清单）
 make pack     # 打包 + 包结构校验
 make undev    # 撤掉软链
 ```

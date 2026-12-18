@@ -2,6 +2,29 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [1.1.0] — 2026-12-18
+
+### 新增
+
+- **含缓存起录（dump-cache 路线）**。开始录制时先用 mpv 的 `dump-cache` 把 demuxer 缓存里「进度条位置 → 缓存末尾」这一段导出，同时 `stream-record` 续录实时新到的包，停止转封装时用 ffmpeg concat demuxer 拼成一个文件（按「缓存段时长 − 续录首帧 pts」校正接缝偏移，实测帧级连续、音画同步）。
+  - 新偏好 `includeCache`（默认开，设置页与侧边栏均有开关）；只在开启「结束后转封装为 MP4」且找到 ffmpeg 时生效
+  - 缓存里没有领先数据、`dump-cache` 失败（0 字节）或开关关闭时自动退回原来的「从新包开始录」，不留临时文件
+  - 主文件没数据但缓存段有数据时（例如暂停时点录制）缓存段顶上来当正式文件
+
+### 修复
+
+- **dev 模式下插件设置页显示「无法加载此页面」，录制悬浮层和侧边栏也不加载**。`make dev` 原先在 `build/dev/` 里把 `overlay.html` / `preferences.html` / `sidebar.html` 做成指向仓库根的软链，但 IINA 加载这三个页面走 `WKWebView.loadFileURL(_:allowingReadAccessTo: plugin.root)`，WebKit 按真实路径校验读权限，指向插件目录之外的软链会被直接拒绝。现在这三个页面复制成 `build/dev/` 内的实体文件（`main.js` 仍用软链，不受影响）；改了 HTML 后需重新 `make dev` 再重启 IINA
+- **录制成品画面的旋转角度与播放时不一致**。`displayRotation()` 把 `video-params/rotate` 和 `video-rotate` 相加，但 mpv 的 `video-params/rotate`（滤镜链输入帧参数）已经包含 `video-rotate`（`f_decoder_wrapper.c` 里 `m.rotate = (m.rotate + video_rotate) % 360`），用户旋转被算了两次：
+  - IINA 里转 90° → 存成 180°
+  - IINA 里转 180° → 存成 0°（完全不转）
+  - IINA 里转 270° → 存成 180°
+  
+  现在直接以 `video-params/rotate` 为准（`video-rotate = -1` 时 mpv 已把角度清零，同样自然为 0）
+
+### 文档
+
+- 更正录制起点的说明：`stream-record` 从点击后的下一个新包开始写，不回放已缓存数据，起点是实时读取位置而不是进度条的播放位置
+
 ## [1.0.8] — 2026-12-15
 
 ### 修复

@@ -7,8 +7,15 @@
 # 为什么不直接把仓库根挂进去：根上的 Info.json 是「正式发布」那份，identifier 不带
 # .dev 后缀。IINA 只允许一个同 identifier 的插件，dev 版会和已安装的正式版撞车
 # （loadPlugins() 会给第二个的 identifier 追加 UUID，连带 enabled 标记、偏好、数据目录
-# 全部错位）。所以 dev 目录里放一份改过 identifier 的 Info.json，运行时文件用软链指回
-# 仓库根——改代码不用重新 link。
+# 全部错位）。所以 dev 目录里放一份改过 identifier 的 Info.json，运行时文件从仓库根
+# 同步过来——main.js 用软链，三个 HTML 页面必须复制实体文件（原因见下）。
+#
+# 为什么 HTML 不能用软链：IINA 加载设置页、悬浮层、侧边栏都用
+# `WKWebView.loadFileURL(url, allowingReadAccessTo: plugin.root)`，WebKit 会把路径
+# realpath 之后再校验是否落在 plugin.root 之内。软链指向 build/dev 之外的仓库根，读取
+# 直接被拒——表现就是设置页显示「无法加载此页面」，悬浮层永远等不到加载完成事件（录制
+# 时看不到 REC 角标），侧边栏标签页一片空白。main.js 不经过 WKWebView（IINA 自己用
+# FileManager 读），所以软链没问题，改 JS 仍然重启 IINA 即生效。
 #
 # 运行时文件为什么必须在仓库根：IINA 从 GitHub 安装时，release 里没有 .iinaplgz 就退回
 # `archive/main.zip` + `mv */*`，把仓库根当插件目录按 entry 找 main.js。放到子目录里会
@@ -45,7 +52,13 @@ case "$action" in
     node "$ROOT/packaging/dev-manifest.mjs" "$ROOT/Info.json" "$DEV_DIR/Info.json"
     for f in main.js overlay.html preferences.html sidebar.html; do
       [ -f "$ROOT/$f" ] || { echo "dev: 缺少运行时文件 $f" >&2; exit 1; }
-      ln -s "$ROOT/$f" "$DEV_DIR/$f"
+      if [ "$f" = "main.js" ]; then
+        ln -s "$ROOT/$f" "$DEV_DIR/$f"
+      else
+        # 必须是实体文件，不能是软链：WKWebView 的 allowingReadAccessTo 只放行
+        # plugin.root（build/dev）内的真实路径，详见文件头注释。
+        cp "$ROOT/$f" "$DEV_DIR/$f"
+      fi
     done
     mkdir -p "$PLUGINS_DIR"
     remove_stale
@@ -53,6 +66,7 @@ case "$action" in
     ln -s "$DEV_DIR" "$LINK"
     echo "dev: $LINK -> $DEV_DIR"
     echo "dev: 重启 IINA 生效；首次使用需在「设置 › 插件」里启用 “Live Recorder (dev)”"
+    echo "dev: 改 main.js 直接重启 IINA；改了 HTML 页面需重新 make dev 再重启"
     ;;
   unlink)
     if [ -L "$LINK" ]; then
